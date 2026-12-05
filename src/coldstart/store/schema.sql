@@ -1,0 +1,63 @@
+-- Coldstart leads store. Apply with foreign_keys ON (db.connect does this).
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS contacts (
+    id           INTEGER PRIMARY KEY,
+    name         TEXT,
+    title        TEXT,
+    email        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    company      TEXT NOT NULL,
+    trust        TEXT NOT NULL DEFAULT 'genuine'
+                 CHECK (trust IN ('genuine', 'verify', 'fishy', 'agency')),
+    verified_via TEXT CHECK (verified_via IN ('checker', 'inbound', 'manual')),
+    verified_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS leads (
+    id               INTEGER PRIMARY KEY,
+    company          TEXT NOT NULL,
+    role             TEXT,
+    contact_id       INTEGER REFERENCES contacts(id),
+    origin           TEXT NOT NULL CHECK (origin IN ('cold', 'warm', 'agency')),
+    mailbox          TEXT NOT NULL CHECK (mailbox IN ('personal', 'usc')),
+    thread_ref       TEXT,          -- Gmail thread id, e.g. 1882248024732662616 or r-680...
+    state            TEXT NOT NULL, -- valid values live in states.py
+    next_action_at   TEXT,          -- ISO date; when Aryan must act next
+    last_activity_at TEXT,
+    source           TEXT,
+    subject          TEXT,
+    highlights       TEXT,
+    notes            TEXT,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id      INTEGER PRIMARY KEY,
+    lead_id INTEGER NOT NULL REFERENCES leads(id),
+    type    TEXT NOT NULL CHECK (type IN ('sent', 'followup_sent', 'reply', 'bounce',
+                 'auto_reply', 'interview', 'rejection', 'state_change', 'note')),
+    at      TEXT NOT NULL,
+    detail  TEXT   -- JSON
+);
+
+CREATE INDEX IF NOT EXISTS idx_leads_state_next ON leads(state, next_action_at);
+CREATE INDEX IF NOT EXISTS idx_events_lead ON events(lead_id);
+
+-- HARD RULE: nothing enters a sent-type state (states.SENT_TYPE) unless the
+-- lead's contact is verified. Raw SQL cannot bypass this.
+CREATE TRIGGER IF NOT EXISTS leads_send_gate_update
+BEFORE UPDATE OF state ON leads
+WHEN NEW.state IN ('sent', 'followup_1', 'followup_2')
+ AND (SELECT verified_via FROM contacts WHERE id = NEW.contact_id) IS NULL
+BEGIN
+    SELECT RAISE(ABORT, 'send gate: contact is not verified');
+END;
+
+CREATE TRIGGER IF NOT EXISTS leads_send_gate_insert
+BEFORE INSERT ON leads
+WHEN NEW.state IN ('sent', 'followup_1', 'followup_2')
+ AND (SELECT verified_via FROM contacts WHERE id = NEW.contact_id) IS NULL
+BEGIN
+    SELECT RAISE(ABORT, 'send gate: contact is not verified');
+END;

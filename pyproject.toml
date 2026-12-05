@@ -10,6 +10,7 @@ dns = ["dnspython>=2.4"]
 dev = ["pytest>=8"]
 
 [project.scripts]
+coldstart = "coldstart.cli:main"
 coldstart-verify = "coldstart.verify.checker:main"
 
 [build-system]
@@ -18,3 +19,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+coldstart = ["store/schema.sql"]
