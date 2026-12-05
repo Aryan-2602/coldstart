@@ -1,0 +1,8 @@
+# personal outreach data never goes in the repo
+data/*
+!data/.gitkeep
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.env
