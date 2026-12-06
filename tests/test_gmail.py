@@ -282,3 +282,13 @@ def test_sync_skips_unauthorized_mailboxes(tmp_path, monkeypatch, capsys):
     assert cli.main(["sync"]) == 2
     out = capsys.readouterr()
     assert "[usc] not authorized" in out.out and "coldstart auth personal" in out.err
+
+
+def test_client_file_per_mailbox(tmp_path, monkeypatch):
+    from coldstart.gmail import auth
+    monkeypatch.setenv("COLDSTART_SECRETS", str(tmp_path))
+    (tmp_path / "client_secret_1.json").write_text("{}")
+    assert auth.client_path("usc").name == "client_secret_1.json"
+    (tmp_path / "google_client_usc.json").write_text("{}")
+    assert auth.client_path("usc").name == "google_client_usc.json"
+    assert auth.client_path("personal").name == "client_secret_1.json"

@@ -57,6 +57,8 @@ The watcher only **reads** mail (it never sends, labels or modifies anything). I
    every address you will sign in with (your Gmail, and your USC address if you want that mailbox).
 3. **Credentials → Create credentials → OAuth client ID → Desktop app**. Download the JSON and save it as
    `secrets/google_client.json` (a single `secrets/client_secret_*.json` also works). `secrets/` is git-ignored.
+   A mailbox can have its own client in `secrets/google_client_<mailbox>.json`. This is useful when Google
+   rejects a second account with `client_user_mismatch`.
 4. `coldstart auth personal` (and optionally `coldstart auth usc`). Tokens are saved to
    `secrets/token_<mailbox>.json` with mode 600.
 

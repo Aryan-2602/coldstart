@@ -1,7 +1,9 @@
 """OAuth for the two mailboxes (personal Gmail, USC Google Workspace).
 
-Client: secrets/google_client.json (a Desktop-app OAuth client). If that file is absent,
-a single secrets/client_secret_*.json as downloaded from Google Cloud is used instead.
+Client (a Desktop-app OAuth client), first found wins:
+  secrets/google_client_<mailbox>.json   per-mailbox, e.g. a separate project for USC
+  secrets/google_client.json             shared by both mailboxes
+  secrets/client_secret_*.json           a single file as downloaded from Google Cloud
 Tokens: secrets/token_<mailbox>.json, chmod 600. $COLDSTART_SECRETS overrides secrets/.
 """
 import os
@@ -27,15 +29,16 @@ def token_path(mailbox):
     return secrets_dir() / f"token_{mailbox}.json"
 
 
-def client_path():
+def client_path(mailbox=None):
     d = secrets_dir()
-    p = d / "google_client.json"
-    if p.exists():
-        return p
+    for name in ([f"google_client_{mailbox}.json"] if mailbox else []) + ["google_client.json"]:
+        if (d / name).exists():
+            return d / name
     found = sorted(d.glob("client_secret_*.json"))
     if len(found) == 1:
         return found[0]
-    raise AuthError(f"no OAuth client found: save your Desktop-app client JSON as {p}")
+    raise AuthError(f"no OAuth client found: save your Desktop-app client JSON as {d / 'google_client.json'}"
+                    + (f" or {d / f'google_client_{mailbox}.json'}" if mailbox else ""))
 
 
 def expired_msg(mailbox):
@@ -92,7 +95,7 @@ def authorize(conn, mailbox, out=print):
         from google_auth_oauthlib.flow import InstalledAppFlow
     except ImportError:
         raise AuthError('Gmail support is not installed: pip install -e ".[gmail]"')
-    flow = InstalledAppFlow.from_client_secrets_file(str(client_path()), SCOPES)
+    flow = InstalledAppFlow.from_client_secrets_file(str(client_path(mailbox)), SCOPES)
     out(f"Opening a browser to sign in to your {mailbox} account...")
     try:
         creds = flow.run_local_server(port=0, open_browser=True, timeout_seconds=300,
