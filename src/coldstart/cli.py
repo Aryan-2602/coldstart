@@ -346,7 +346,14 @@ def cmd_compose(a, conn):
     for lead in leads:
         print(f"== lead #{lead['id']} {lead['company']} <{lead['email']}> ({lead['recipient_kind']})"
               + ("  [dry run: drafts not stored]" if a.dry_run else ""))
-        result = write.write_lead(conn, cfg, lead, model, store=not a.dry_run)
+        try:
+            result = write.write_lead(conn, cfg, lead, model, store=not a.dry_run)
+        except write.ComposeAborted as e:
+            for att in e.result.attempts:
+                _print_attempt(att)
+            print(f"\nerror: {e.error}  (run stopped; no rewrites spent; fix {e.error.env_var} and re-run)",
+                  file=sys.stderr)
+            return 2
         for att in result.attempts:
             _print_attempt(att)
         approved += result.approved
@@ -499,7 +506,7 @@ def build_parser():
     ob = sub.add_parser("outbox", help="list drafts, or `outbox show <id>`")
     ob.add_argument("action", nargs="?", choices=["list", "show"], default="list")
     ob.add_argument("draft_id", nargs="?", type=int)
-    ob.add_argument("--status", choices=["pending", "approved", "rejected", "sent"])
+    ob.add_argument("--status", choices=["pending", "approved", "rejected", "sent", "error"])
     ob.set_defaults(fn=cmd_outbox)
 
     rp = sub.add_parser("report", help="show what the last run did")
@@ -511,7 +518,17 @@ def build_parser():
     return p
 
 
+def load_env(path=".env"):
+    """Load KEY=VALUE pairs from .env into os.environ. Variables already set in the shell win."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:   # optional at runtime; declared as a dependency
+        return False
+    return load_dotenv(Path(path), override=False)
+
+
 def main(argv=None):
+    load_env()
     a = build_parser().parse_args(argv)
     a.db = a.db or db.db_path()
     conn = db.connect(a.db)

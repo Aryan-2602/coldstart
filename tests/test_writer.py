@@ -367,3 +367,164 @@ def test_weekend_sends_nothing(conn, cfg, tmp_path):
     g = NewSender()
     rep = send_new(conn, cfg, g, tmp_path, now=datetime(2026, 12, 12, 9, 0))
     assert g.new_emails() == [] and rep.skipped[0].reason == "weekend (weekdays_only)"
+
+
+# ---- non-retryable API errors ---------------------------------------------
+
+from types import SimpleNamespace
+
+from google.genai import errors as genai_errors
+
+from coldstart import cli
+from coldstart.writer import llm as llm_mod
+from coldstart.writer.llm import LLMConfigError, classify_api_error
+
+MODEL_404 = LLMConfigError("Gemini model 'gemini-nope' not found (404): set GEMINI_MODEL to a valid model name",
+                           "GEMINI_MODEL", 404)
+
+
+def client_error(code, status, message):
+    return genai_errors.ClientError(code, {"error": {"code": code, "status": status, "message": message}})
+
+
+@pytest.mark.parametrize("err, env", [
+    (client_error(404, "NOT_FOUND", "models/gemini-nope is not found"), "GEMINI_MODEL"),
+    (client_error(401, "UNAUTHENTICATED", "Request had invalid authentication credentials."), "GEMINI_API_KEY"),
+    (client_error(403, "PERMISSION_DENIED", "Permission denied"), "GEMINI_API_KEY"),
+    (client_error(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key."), "GEMINI_API_KEY"),
+    (client_error(400, "INVALID_ARGUMENT", "response_json_schema is not supported"), "GEMINI_MODEL"),
+])
+def test_non_retryable_errors_name_the_env_var(err, env):
+    e = classify_api_error(err, model="gemini-nope", model_env="GEMINI_MODEL", key_env="GEMINI_API_KEY")
+    assert isinstance(e, LLMConfigError) and e.env_var == env and env in str(e)
+
+
+@pytest.mark.parametrize("err", [
+    genai_errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "overloaded"}}),
+    client_error(429, "RESOURCE_EXHAUSTED", "quota"),
+    ValueError("not json"),
+])
+def test_transient_and_content_errors_are_not_fatal(err):
+    assert classify_api_error(err, model="m", model_env="GEMINI_MODEL", key_env="GEMINI_API_KEY") is None
+
+
+def test_gemini_client_raises_config_error_for_404():
+    g = object.__new__(llm_mod.GeminiLLM)
+    g.model, g.temperature, g.model_env, g.key_env = "gemini-nope", 0.4, "GEMINI_MODEL", "GEMINI_API_KEY"
+
+    def generate_content(**kw):
+        raise client_error(404, "NOT_FOUND", "models/gemini-nope is not found")
+    g._client = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
+    with pytest.raises(LLMConfigError) as ei:
+        g.complete_json("sys", "user", {"type": "object"})
+    assert ei.value.env_var == "GEMINI_MODEL"
+
+
+def test_writer_config_error_stops_without_rewrites(conn, cfg):
+    lead = add_verified(conn)
+    writer, judge = FakeLLM(MODEL_404), FakeLLM(PASS)
+    with pytest.raises(write.ComposeAborted) as ei:
+        write.write_lead(conn, cfg, lead, writer, judge)
+    assert len(writer.calls) == 1 and judge.calls == []          # no rewrite, no judge call
+    assert ei.value.error.env_var == "GEMINI_MODEL"
+    rows = conn.execute("SELECT attempt, status FROM drafts").fetchall()
+    assert [tuple(r) for r in rows] == [(1, "error")]
+
+
+def test_judge_config_error_stops_and_keeps_the_draft_text(conn, cfg):
+    lead = add_verified(conn)
+    writer = FakeLLM(GOOD)
+    judge = FakeLLM(LLMConfigError("Gemini rejected the API key (401 UNAUTHENTICATED): check GEMINI_API_KEY",
+                                   "GEMINI_API_KEY", 401))
+    with pytest.raises(write.ComposeAborted) as ei:
+        write.write_lead(conn, cfg, lead, writer, judge)
+    assert len(writer.calls) == 1 and ei.value.error.env_var == "GEMINI_API_KEY"
+    d = conn.execute("SELECT status, body, judge_json FROM drafts").fetchone()
+    assert d["status"] == "error" and d["body"].startswith("Hi Jo,")
+    assert "judge_api_error" in d["judge_json"]
+
+
+def test_error_draft_does_not_block_a_later_compose(conn, cfg):
+    lead = add_verified(conn)
+    with pytest.raises(write.ComposeAborted):
+        write.write_lead(conn, cfg, lead, FakeLLM(MODEL_404), FakeLLM(PASS))
+    assert [r["id"] for r in write.leads_to_write(conn)] == [lead["id"]]
+
+
+CFG_TOML = """
+[sender]
+resume_path = "{resume}"
+[about]
+facts = ["MS Data Science at USC.", "Inferno: KV-cache quantization (2x memory)."]
+[first_email]
+opener = "I'm finishing my MS."
+code_line_default = "Code: x"
+code_line_nlp = "Code: y"
+code_line_general = "Site: z"
+ask = "Open to a quick chat?"
+ask_vc = "Open to a quick chat?"
+ask_nontech_recruiter = "Do you place ML roles?"
+closing = "Thanks,\\nAryan"
+"""
+
+
+def test_cli_compose_stops_whole_run_on_first_config_error(tmp_path, monkeypatch, capsys):
+    (tmp_path / "r.pdf").write_bytes(b"x")
+    (tmp_path / "outreach.toml").write_text(CFG_TOML.format(resume=tmp_path / "r.pdf"))
+    monkeypatch.setenv("COLDSTART_CONFIG", str(tmp_path / "outreach.toml"))
+    monkeypatch.setenv("COLDSTART_DB", str(tmp_path / "cli.db"))
+    c = db.init_db(db.connect(str(tmp_path / "cli.db")))
+    add_verified(c, company="Acme", addr="a@acme.dev")
+    add_verified(c, company="Beta", addr="b@beta.dev")
+    c.close()
+    fake = FakeLLM(MODEL_404)
+    monkeypatch.setattr(llm_mod, "from_config", lambda cfg: fake)
+    assert cli.main(["compose", "--all-verified"]) == 2
+    err = capsys.readouterr().err.strip().splitlines()
+    assert len(err) == 1 and err[0].startswith("error: Gemini model 'gemini-nope' not found (404)")
+    assert "fix GEMINI_MODEL" in err[0]
+    assert len(fake.calls) == 1                                   # Beta was never attempted
+    c = db.connect(str(tmp_path / "cli.db"))
+    assert [tuple(r) for r in c.execute("SELECT lead_id, status FROM drafts")] == [(1, "error")]
+
+
+# ---- schema v4 ------------------------------------------------------------
+
+def test_v3_drafts_migrate_to_v4_with_error_status(tmp_path):
+    c = db.init_db(db.connect(str(tmp_path / "v3.db")))
+    lead = add_verified(c)
+    c.executescript("""
+        DROP TABLE drafts;
+        CREATE TABLE drafts (id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id),
+          attempt INTEGER NOT NULL, subject TEXT, body TEXT, middle TEXT, link_choice TEXT, claims_json TEXT,
+          lint_json TEXT, grounding_json TEXT, judge_json TEXT,
+          status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'sent')),
+          created_at TEXT NOT NULL, sent_message_id TEXT);
+        PRAGMA user_version = 3;""")
+    c.execute("INSERT INTO drafts(lead_id, attempt, subject, status, created_at) VALUES (?, 1, 'kept', 'approved', 'x')",
+              (lead["id"],))
+    c.commit()
+    db.init_db(c)
+    assert db.schema_version(c) == 4
+    assert c.execute("SELECT subject, status FROM drafts").fetchone()[:] == ("kept", "approved")
+    c.execute("INSERT INTO drafts(lead_id, attempt, status, created_at) VALUES (?, 2, 'error', 'x')", (lead["id"],))
+
+
+# ---- .env -----------------------------------------------------------------
+
+def test_dotenv_loaded_and_shell_wins(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("COLDSTART_T_SHELL=from_file\nCOLDSTART_T_FILE=from_file\n"
+                                   f"COLDSTART_DB={tmp_path / 'from_env_file.db'}\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COLDSTART_T_SHELL", "from_shell")
+    for k in ("COLDSTART_T_FILE", "COLDSTART_DB"):
+        monkeypatch.delenv(k, raising=False)
+    import os
+    try:
+        assert cli.main(["outbox"]) == 0                          # main() loads .env first
+        assert os.environ["COLDSTART_T_SHELL"] == "from_shell"
+        assert os.environ["COLDSTART_T_FILE"] == "from_file"
+        assert (tmp_path / "from_env_file.db").exists()           # COLDSTART_DB came from .env
+    finally:
+        for k in ("COLDSTART_T_FILE", "COLDSTART_DB"):
+            os.environ.pop(k, None)

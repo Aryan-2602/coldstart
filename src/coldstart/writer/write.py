@@ -11,6 +11,7 @@ from datetime import datetime
 from ..style.lint import Violation
 from . import critic
 from .assemble import assemble, middle_budget
+from .llm import LLMConfigError
 
 WRITER_SCHEMA = {
     "type": "object",
@@ -117,28 +118,51 @@ def _store(conn, lead_id, a):
     return cur.lastrowid
 
 
+class ComposeAborted(Exception):
+    """A non-retryable API error stopped the run. `error` is the LLMConfigError (with .env_var),
+    `result` holds this lead's attempts, the last of which is stored with status 'error'."""
+
+    def __init__(self, error, result):
+        super().__init__(str(error))
+        self.error, self.result = error, result
+
+
 def write_lead(conn, cfg, lead, writer, judge=None, *, store=True):
-    """Run the write/critique loop for one lead (a row with lead + contact columns)."""
+    """Run the write/critique loop for one lead (a row with lead + contact columns).
+
+    Content failures (rules, grounding, judge scores, unparseable output) are fed back for up to
+    llm.max_rewrites rewrites. A non-retryable API error (LLMConfigError) from the writer or judge
+    is stored as an `error` draft and raises ComposeAborted at once: no rewrite is spent on it."""
     judge = judge or writer
     attempts, feedback = [], None
     for n in range(1, 2 + cfg["llm"]["max_rewrites"]):
         system, user = writer_prompt(cfg, lead, feedback)
+        fatal = None
         try:
             out = writer.complete_json(system, user, WRITER_SCHEMA)
             if not isinstance(out.get("middle"), str) or not isinstance(out.get("subject"), str):
                 raise ValueError("missing subject or middle")
+        except LLMConfigError as e:
+            fatal = e
+            a = Attempt(n, "error", verdict=critic.Verdict(rules=[Violation("writer_api_error", str(e))]))
         except Exception as e:
             a = Attempt(n, "rejected", verdict=critic.Verdict(
                 rules=[Violation("writer_failed", f"{type(e).__name__}: {e}")]))
-            a.output = {}
         else:
             email = assemble(cfg, lead, out["subject"], out["middle"], out.get("link_choice"))
-            verdict = critic.critique(cfg, lead, email, out, judge)
-            a = Attempt(n, "approved" if verdict.passed else "rejected", email.subject, email.body,
-                        email.middle, email.link_choice, out, verdict)
+            try:
+                verdict = critic.critique(cfg, lead, email, out, judge)
+                status = "approved" if verdict.passed else "rejected"
+            except LLMConfigError as e:
+                fatal, status = e, "error"
+                verdict = getattr(e, "verdict", None) or critic.Verdict()
+                verdict.judge_violations = [Violation("judge_api_error", str(e))]
+            a = Attempt(n, status, email.subject, email.body, email.middle, email.link_choice, out, verdict)
         if store:
             a.draft_id = _store(conn, lead["id"], a)
         attempts.append(a)
+        if fatal:
+            raise ComposeAborted(fatal, Result(lead["id"], attempts))
         if a.status == "approved":
             break
         feedback = (a.output, [str(x) for x in a.violations])

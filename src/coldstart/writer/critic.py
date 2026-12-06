@@ -9,13 +9,15 @@
    company_context; no uncited first-person or experiential claim about Aryan.
 3. LLM judge (separate call): honesty, specificity, tone 1-5 with reasons, plus any statement
    about Aryan the facts don't support. Pass = honesty 5, specificity >= 4, tone >= 4, nothing
-   flagged. A judge failure fails the email (closed by default).
+   flagged. A judge failure fails the email (closed by default), except a non-retryable API
+   error (LLMConfigError), which stops the whole compose run.
 """
 import re
 from dataclasses import dataclass, field
 
 from ..style import lint, word_count
 from ..style.lint import DIGITS_RE, Violation
+from .llm import LLMConfigError
 
 FACT_ID_RE = re.compile(r"^F(\d+)$")
 SENTENCE_RE = re.compile(r"(?<=[.?!])\s+")
@@ -140,6 +142,8 @@ def judge_check(judge, cfg, lead, email):
     try:
         r = judge.complete_json(JUDGE_SYSTEM, user, JUDGE_SCHEMA)
         scores = {k: int(r[k]["score"]) for k in ("honesty", "specificity", "tone")}
+    except LLMConfigError:   # can't be fixed by rewriting: the caller stops the run
+        raise
     except Exception as e:   # closed by default: no verdict, no send
         return {"error": f"{type(e).__name__}: {e}"}, [Violation("judge_failed", f"{type(e).__name__}: {e}")]
     out = []
@@ -159,5 +163,10 @@ def critique(cfg, lead, email, out_json, judge):
     v.rules = rule_checks(cfg, email)
     v.grounding = grounding_checks(cfg["about"]["facts"], lead["company_context"] or "", email.middle,
                                    out_json.get("aryan_claims") or [], out_json.get("company_claims") or [])
-    v.judge, v.judge_violations = judge_check(judge, cfg, lead, email)
+    try:
+        v.judge, v.judge_violations = judge_check(judge, cfg, lead, email)
+    except LLMConfigError as e:
+        v.judge = {"error": str(e)}
+        e.verdict = v            # the rules/grounding results so far, for the stored error draft
+        raise
     return v

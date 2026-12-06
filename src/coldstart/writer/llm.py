@@ -8,6 +8,36 @@ class LLMError(Exception):
     pass
 
 
+class LLMConfigError(LLMError):
+    """A non-retryable API error (model not found, bad or unauthorized key, invalid argument).
+    Retrying or rewriting can't fix it, so the whole compose run stops. `env_var` names the
+    setting to fix."""
+
+    def __init__(self, message, env_var=None, code=None):
+        super().__init__(message)
+        self.env_var, self.code = env_var, code
+
+
+def classify_api_error(e, *, model, model_env, key_env):
+    """LLMConfigError for non-retryable google-genai errors, else None (content/transient)."""
+    try:
+        from google.genai import errors
+    except ImportError:
+        return None
+    if not isinstance(e, errors.ClientError):
+        return None
+    code, status, msg = e.code, (e.status or ""), (e.message or str(e))
+    if code in (401, 403) or "api key" in msg.lower():
+        return LLMConfigError(f"Gemini rejected the API key ({code} {status}): check {key_env}", key_env, code)
+    if code == 404:
+        return LLMConfigError(f"Gemini model {model!r} not found (404): set {model_env} to a valid model name",
+                              model_env, code)
+    if code == 400 or status == "INVALID_ARGUMENT":
+        return LLMConfigError(f"Gemini rejected the request as invalid ({code} {status}: {msg[:120]}): "
+                              f"check that {model_env}={model!r} supports JSON-schema output", model_env, code)
+    return None
+
+
 class LLM(Protocol):
     def complete_json(self, system: str, user: str, schema: dict) -> dict: ...
 
@@ -15,21 +45,28 @@ class LLM(Protocol):
 class GeminiLLM:
     """google-genai SDK with schema-constrained JSON output."""
 
-    def __init__(self, model, api_key, temperature=0.4):
+    def __init__(self, model, api_key, temperature=0.4, model_env="GEMINI_MODEL", key_env="GEMINI_API_KEY"):
         try:
             from google import genai
         except ImportError:
             raise LLMError('google-genai is not installed: pip install -e ".[llm]"')
         self.model, self.temperature = model, temperature
+        self.model_env, self.key_env = model_env, key_env
         self._client = genai.Client(api_key=api_key)
 
     def complete_json(self, system, user, schema):
         from google.genai import types
-        resp = self._client.models.generate_content(
-            model=self.model, contents=user,
-            config=types.GenerateContentConfig(
-                system_instruction=system, temperature=self.temperature,
-                response_mime_type="application/json", response_json_schema=schema))
+        try:
+            resp = self._client.models.generate_content(
+                model=self.model, contents=user,
+                config=types.GenerateContentConfig(
+                    system_instruction=system, temperature=self.temperature,
+                    response_mime_type="application/json", response_json_schema=schema))
+        except Exception as e:
+            fatal = classify_api_error(e, model=self.model, model_env=self.model_env, key_env=self.key_env)
+            if fatal:
+                raise fatal from e
+            raise
         try:
             return json.loads(resp.text)
         except (TypeError, ValueError) as e:
@@ -44,7 +81,7 @@ def from_config(cfg):
     missing = [n for n, v in ((c["model_env"], model), (c["key_env"], key)) if not v]
     if missing:
         raise LLMError(f"set {' and '.join(missing)} to use the writer")
-    return GeminiLLM(model, key, c["temperature"])
+    return GeminiLLM(model, key, c["temperature"], model_env=c["model_env"], key_env=c["key_env"])
 
 
 class FakeLLM:

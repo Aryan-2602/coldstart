@@ -3,7 +3,7 @@ name = "coldstart"
 version = "0.1.0"
 description = "A job search harness: sourcing, verification, tailored outreach and follow-ups."
 requires-python = ">=3.10"
-dependencies = ["tomli>=2; python_version < '3.11'"]
+dependencies = ["tomli>=2; python_version < '3.11'", "python-dotenv>=1.0"]
 
 [project.optional-dependencies]
 dns = ["dnspython>=2.4"]

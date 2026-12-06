@@ -119,7 +119,10 @@ Resume attached. Thanks, Aryan                  <- code: closing
    - *Judge* (a second, separate model call): honesty, specificity, tone scored 1–5 with reasons, plus a list of
      unsupported statements. It passes only at honesty 5, specificity ≥ 4, tone ≥ 4 and nothing flagged. If the
      judge call fails, the email fails.
-4. **Rewrite.** The violations go back to the writer verbatim, up to two rewrites. Every attempt is stored in the
+4. **Rewrite.** Only content failures (rules, grounding, judge scores) are rewritten. An API error that a
+   rewrite can't fix (model not found, bad or unauthorized key, invalid request) stops the whole compose
+   run at once, is stored as an `error` draft rather than `rejected`, and names the variable to fix
+   (`GEMINI_MODEL` or `GEMINI_API_KEY`). The violations go back to the writer verbatim, up to two rewrites. Every attempt is stored in the
    outbox (`coldstart outbox show <id>` shows each check). A draft that still fails is `rejected` and is never sent.
 5. **Send.** `send-new` re-checks before each email: deliverability (≥ 2 bounces in 3 days caps the day at 10),
    daily and per-run caps, Gmail sent mail and the DB for duplicates (dot-insensitive), company cooldown, and the
@@ -148,5 +151,8 @@ yourself. Of the three daily runs, a quiet run only emails if no report has gone
 `mode = "draft"` creates Gmail drafts instead. That needs the `gmail.compose` permission, so run
 `coldstart auth <mailbox>` once more after switching. In draft mode a lead moves to `followup_1` when
 its draft is created.
+
+Settings such as `GEMINI_API_KEY` and `GEMINI_MODEL` can live in a git-ignored `.env` in the repo root;
+the CLI loads it at startup, and variables already set in your shell take precedence.
 
 `data/` is git-ignored: bounce lists, sent logs and leads stay on your machine.
