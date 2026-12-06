@@ -104,6 +104,7 @@ class Merger:
 
     def _stamp(self, src):
         """Existing items without provenance come from the main resume."""
+        self.bank.setdefault("main_source", src)
         for sec in (self.bank.get("experience") or []) + (self.bank.get("projects") or []):
             sec.setdefault("source", src)
             for b in sec.get("bullets") or []:

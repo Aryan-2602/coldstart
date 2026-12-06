@@ -1,0 +1,238 @@
+"""One full page through the Google Doc (component 6 v2): plan with the layout model, render, verify.
+
+  1. geometry: layout.calibrate(template doc, the passing base export)
+  2. skills: the 1-3 line scheme that frees the most lines without dropping a JD-matching skill
+  3. optimize.plan: the best units for a line total that puts the bottom in [97% fill, capacity]
+  4. render into a fresh copy (structure.build_plan_requests), stray-font cleanup, export
+  5. measure the real export: 1 page and the bottom inside [min, capacity]? Overflow -> re-plan one
+     line shorter (the lowest-value unit goes); underfill -> one line longer (the next best comes in).
+     At most 5 iterations, each in a fresh copy.
+  6. fidelity + ATS. If the plan added a block that isn't on the template and fidelity fails, the plan
+     is redone with template blocks only (once).
+"""
+import io
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import bank as B
+from . import fidelity as FID
+from . import layout as L
+from . import optimize as O
+from . import skills as SK
+from .gdocs import GDocsError, Guarded, ats_missing, clean_stray_fonts, doc_name, map_layout, pages, template_fonts
+from .structure import build_plan_requests
+
+MAX_ITER = 5
+LINE = L.PITCH * 10.0
+
+
+@dataclass
+class Fitted:
+    selection: dict
+    doc_id: str
+    pdf: bytes
+    problems: list
+    report: dict = field(default_factory=dict)
+
+
+class Measure:
+    """Line counts for bank markup in the template's bullet and achievement text boxes."""
+
+    def __init__(self, geometry, layout):
+        def width(para):
+            g = geometry.paras.get(para.start)
+            return (g.right - g.left) if g else None
+        role_bullets = [p for s in layout.sections.values() for p, _ in s.bullets]
+        widths = [w for w in (width(p) for p in role_bullets) if w]
+        self.bullet = max(set(widths), key=widths.count) if widths else 521.3
+        aw = [w for w in (width(p) for p, _ in layout.achievements) if w]
+        self.achievement = aw[0] if aw else self.bullet
+        sk = [width(p) for p, _ in layout.skills.values()]
+        self.skills = next((w for w in sk if w), 540.0)
+
+    def __call__(self, markup, kind):
+        w = self.achievement if kind == "achievement" else self.bullet
+        ws = L.wrap(L.spans_of_markup(markup), w)
+        return len(ws), ws[-1] / w
+
+    def skill_line_fits(self, label, names):
+        width = L.text_width(label + ":", bold=True) + L.text_width(" " + ", ".join(names))
+        return width <= self.skills - 0.5
+
+
+def base_lines(layout, geometry):
+    """Variable lines on the template: role/project blocks, achievements and skill lines."""
+    n = 0
+    for s in layout.sections.values():
+        n += geometry.actual_lines.get(s.header.start, 1)
+        if s.title_para is not None and s.title_para is not s.header:
+            n += geometry.actual_lines.get(s.title_para.start, 1)
+        n += sum(geometry.actual_lines.get(p.start, 1) for p, _ in s.bullets)
+    n += sum(geometry.actual_lines.get(p.start, 1) for p, _ in layout.achievements)
+    n += len(layout.skills)
+    return n
+
+
+def line_range(geometry, base):
+    hi = base + math.floor((geometry.capacity - geometry.bottom) / LINE + 1e-9)
+    lo = base - math.floor((geometry.bottom - geometry.min_bottom) / LINE + 1e-9)
+    return lo, hi
+
+
+def measure_pdf(pdf):
+    import pdfplumber
+    with pdfplumber.open(io.BytesIO(pdf)) as doc:
+        n = len(doc.pages)
+        chars = [c for c in doc.pages[0].chars if c["text"].strip()]
+        return n, max(c["bottom"] for c in chars) if chars else 0.0
+
+
+def selection_from(plan, sel, scheme):
+    return {"title_choice": dict(sel["title_choice"]), "roles": list(plan.roles),
+            "bullets": {sid: [{"bank_id": u.bank_id, "text": u.text} for u in us] for sid, us in plan.bullets.items()},
+            "projects": list(plan.projects),
+            "achievements": [{"bank_id": u.bank_id, "text": u.text} for u in plan.achievements],
+            "skills": scheme, "jd_keywords": sel.get("jd_keywords", []), "gaps": sel.get("gaps", []),
+            "scores": sel.get("scores", {})}
+
+
+def diff_units(layout, plan, blocks, full_bank):
+    """Units added / dropped vs the template resume, with their values."""
+    vals = {u.bank_id: (round(u.score, 2), round(u.value, 2)) for b in blocks for u in b.units}
+    tpl = {bid for s in layout.sections.values() for _, bid in s.bullets} | {aid for _, aid in layout.achievements}
+    used = {u.bank_id for u in plan.units()}
+    texts = {bid: B.plain(b["text"]) for bid, (_, b) in B.bullet_index(full_bank).items()}
+    texts.update({a["id"]: B.plain(a["text"]) for a in full_bank.get("achievements") or []})
+    added = [(bid, *vals.get(bid, (None, None)), texts.get(bid, "")[:80]) for bid in sorted(used - tpl)]
+    dropped = [(bid, *vals.get(bid, (None, None)), texts.get(bid, "")[:80]) for bid in sorted(tpl - used)]
+    tpl_blocks = set(layout.sections)
+    blocks_added = [b for b in plan.roles + plan.projects if b not in tpl_blocks]
+    blocks_dropped = [s for s in layout.sections if s not in plan.roles + plan.projects]
+    return {"added": added, "dropped": dropped, "blocks_added": blocks_added, "blocks_dropped": blocks_dropped}
+
+
+def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path, original_pdf, base_pdf,
+                     main_source, job_text, keywords, fidelity=FID.check, ats=None, out=print,
+                     measure_factory=Measure, export_check=measure_pdf, widow_rewriter=None, geometry=None):
+    g = Guarded(client, rc["template_doc_id"])
+    template = g.get(g.template_id)                    # read-only
+    fonts = template_fonts(template)
+    geometry = geometry or L.calibrate(template, base_pdf)
+    tpl_layout = map_layout(template, full_bank, main_source)
+    if tpl_layout.problems:
+        raise GDocsError("the Google Doc doesn't match the bank:\n  " + "\n  ".join(tpl_layout.problems))
+    measure = measure_factory(geometry, tpl_layout)
+    base = base_lines(tpl_layout, geometry)
+    lo, hi = line_range(geometry, base)
+
+    # skills scheme
+    section = sel["skills"] if isinstance(sel["skills"], dict) else {}
+    labels = SK.allowed_labels(full_bank, rc.get("skill_labels"))
+    rules = O.merge_rules(labels, rc.get("skill_merges"))
+    scheme, considered = O.choose_scheme(section, rules, measure.skill_line_fits, job_text)
+    if scheme is None:
+        raise GDocsError("no skills scheme keeps every skill the job names on one line each")
+    if len(scheme) > len(tpl_layout.skills):
+        raise GDocsError(f"{len(scheme)} skill lines but the template has {len(tpl_layout.skills)}")
+
+    texts = {}
+    for items in sel["bullets"].values():
+        for it in items:
+            texts[it["bank_id"]] = it["text"]
+    scores = dict(sel.get("scores") or {})
+    for items in sel["bullets"].values():           # anything the LLM picked but didn't score
+        for k, it in enumerate(items):
+            scores.setdefault(it["bank_id"], max(0.5, 0.9 - 0.05 * k))
+
+    template_only = False
+
+    def in_template(item):
+        return item["id"] in tpl_layout.sections
+
+    def make_plan(rng):
+        allowed = bank
+        if template_only:
+            allowed = dict(bank)
+            allowed["experience"] = [e for e in bank["experience"] if in_template(e)]
+            allowed["projects"] = [p for p in bank["projects"] if in_template(p)]
+        return O.plan(allowed, scores, texts=texts, measure=measure, keywords=keywords,
+                      max_bullets=rc["max_bullets_per_role"], max_projects=rc["max_projects"],
+                      skill_lines=len(scheme), line_range=rng, in_template=in_template)
+
+    widow_log = []
+    if widow_rewriter is not None:                 # one light rewrite pass for the plan's widows
+        first, _ = make_plan((lo, hi))
+        if first is not None:
+            items = [(u.bank_id, u.text, "achievement" if u.section == "achievements" else "bullet")
+                     for u in first.units() if u.widow]
+            accepted, widow_log = widow_rewriter(items, measure)
+            texts.update(accepted)
+
+    folder = g.folder(rc["out_folder_name"])
+    iterations, rng = [], (lo, hi)
+    for attempt in range(2):
+        for it in range(MAX_ITER):
+            plan, blocks = make_plan(rng)
+            if plan is None:
+                raise GDocsError(f"no selection fills {rng[0]}-{rng[1]} lines")
+            selection = selection_from(plan, sel, scheme)
+            doc_id = g.copy(g.template_id, doc_name(company, day), folder)
+            layout = map_layout(g.get(doc_id), full_bank, main_source)
+            if layout.problems:
+                g.delete(doc_id)
+                raise GDocsError("the Google Doc doesn't match the bank:\n  " + "\n  ".join(layout.problems))
+            reqs = build_plan_requests(layout, full_bank, selection)
+            if reqs:
+                g.batch_update(doc_id, reqs)
+            cleaned = clean_stray_fonts(g, doc_id, fonts)
+            pdf = g.export_pdf(doc_id)
+            n_pages, bottom = export_check(pdf)
+            iterations.append({"lines": plan.lines, "range": list(rng), "pages": n_pages,
+                               "bottom": round(bottom, 1), "stray_runs_cleaned": cleaned})
+            if n_pages > 1 or bottom > geometry.capacity:
+                g.delete(doc_id)
+                out(f"  predicted {plan.lines} lines, export {'overflows' if n_pages > 1 else f'ends at {bottom:.1f}pt'}"
+                    ": one line less (the lowest-value unit goes)")
+                hi_ = plan.lines - 1                  # never this many lines again
+                rng = (min(rng[0], hi_), hi_)
+                continue
+            if bottom < geometry.min_bottom:
+                g.delete(doc_id)
+                out(f"  predicted {plan.lines} lines, export ends at {bottom:.1f}pt (< {geometry.min_bottom:.1f}): "
+                    "one line more (the next best unit comes in)")
+                lo_ = plan.lines + 1
+                if lo_ > rng[1]:
+                    raise GDocsError(f"{plan.lines} lines end at {bottom:.1f}pt (< {geometry.min_bottom:.1f}) and "
+                                     f"{lo_} overflowed: can't fill the page within 1 line")
+                rng = (lo_, rng[1])
+                continue
+            break
+        else:
+            raise GDocsError(f"no fit in {MAX_ITER} iterations: {iterations}")
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_path).write_bytes(pdf)
+        problems = list(fidelity(original_pdf, pdf))
+        problems += [f"ATS: the PDF text is missing {m[:60]!r}" for m in (ats or ats_missing)(pdf, selection)]
+        new_blocks = [b for b in plan.roles + plan.projects if b not in tpl_layout.sections]
+        if problems and new_blocks and not template_only:
+            out(f"  fidelity failed with new block(s) {new_blocks}: re-planning with template blocks only")
+            g.delete(doc_id)
+            template_only, rng = True, (lo, hi)
+            continue
+        break
+    widths = measure
+    widows = [u.bank_id for u in plan.units() if u.widow]
+    report = {
+        "capacity": {"lines": plan.lines, "line_range": [lo, hi], "base_lines": base,
+                     "bottom": round(bottom, 1), "min_bottom": round(geometry.min_bottom, 1),
+                     "capacity_bottom": round(geometry.capacity, 1),
+                     "fill": round((bottom - geometry.top) / (geometry.bottom - geometry.top), 3)},
+        "scheme": {"chosen": {k: [e["name"] if isinstance(e, dict) else e for e in v] for k, v in scheme.items()},
+                   "considered": considered},
+        "units": diff_units(tpl_layout, plan, blocks, full_bank),
+        "widows": widows, "widow_rewrites": widow_log, "iterations": iterations, "template_only": template_only,
+        "measure": {"bullet_width": round(widths.bullet, 1), "achievement_width": round(widths.achievement, 1)},
+    }
+    return Fitted(selection, doc_id, pdf, problems, report)

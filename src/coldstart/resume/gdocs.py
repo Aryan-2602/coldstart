@@ -139,6 +139,7 @@ class Para:
     text: str                    # includes the trailing "\n"
     runs: list
     bullet: bool
+    pstyle: dict = field(default_factory=dict)
 
     @property
     def body(self):
@@ -177,7 +178,8 @@ def paragraphs(doc):
                         t, st = "￼" * (e["endIndex"] - e["startIndex"]), {}
                     runs.append(Run(e["startIndex"], e["endIndex"], t, st))
                     text += t
-                out.append(Para(el["startIndex"], el["endIndex"], text, runs, bool(p.get("bullet"))))
+                out.append(Para(el["startIndex"], el["endIndex"], text, runs, bool(p.get("bullet")),
+                                p.get("paragraphStyle") or {}))
             elif "table" in el:
                 for row in el["table"].get("tableRows", []):
                     for cell in row.get("tableCells", []):
@@ -209,6 +211,7 @@ class Layout:
     skills: dict                   # category -> (Para, offset just after "<Category>:" + spacing)
     body_end: int
     problems: list
+    achievements: list = field(default_factory=list)      # [(Para, achievement id)]
 
 
 def in_template(item, main_source):
@@ -279,7 +282,19 @@ def map_layout(doc, bank, main_source=None):
         while k < len(p.body) and p.body[k] in " \t":
             k += 1
         skills[cat] = (p, k)
-    return Layout(sections, skills, body_end, problems)
+    skills = dict(sorted(skills.items(), key=lambda kv: kv[1][0].start))
+    achievements = []
+    head = next((i for i, p in enumerate(paras) if not p.is_bullet and norm(p.body).startswith("achievement")), None)
+    if head is not None:
+        bank_ach = bank.get("achievements") or []
+        j = head + 1
+        while j < len(paras) and paras[j].is_bullet:
+            text = paras[j].body[paras[j].lead:]
+            scored = sorted(((similarity(B.plain(a["text"]), text), a["id"]) for a in bank_ach), reverse=True)
+            if scored and scored[0][0] >= MATCH_THRESHOLD:
+                achievements.append((paras[j], scored[0][1]))
+            j += 1
+    return Layout(sections, skills, body_end, problems, achievements)
 
 
 # ---- requests ------------------------------------------------------------------------

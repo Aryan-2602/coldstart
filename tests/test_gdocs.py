@@ -23,6 +23,8 @@ def st(**kw):
 
 
 GH = {"link": {"url": "https://gh/a"}}
+TAB_PS = {"tabStops": [{"offset": {"magnitude": 540, "unit": "PT"}, "alignment": "END"}]}
+BULLET_PS = {"indentFirstLine": {"magnitude": -0.5, "unit": "PT"}, "indentStart": {"magnitude": 18.75, "unit": "PT"}}
 
 # (runs [(text, style)], bullet?)
 FIXTURE = [
@@ -87,27 +89,42 @@ class FakeDoc:
 
     def __init__(self, spec):
         self.chars = []
-        for runs, bullet in spec:
+        for runs, bullet, *ps in spec:
+            pstyle = ps[0] if ps else (BULLET_PS if bullet else (TAB_PS if any("\t" in t for t, _ in runs) else {}))
             for text, style in runs:
                 self.chars += [{"c": c, "style": copy.deepcopy(style)} for c in text]
-            self.chars.append({"c": "\n", "style": copy.deepcopy(runs[-1][1]), "bullet": bullet})
+            self.chars.append({"c": "\n", "style": copy.deepcopy(runs[-1][1]), "bullet": bullet,
+                               "pstyle": copy.deepcopy(pstyle)})
 
-    def _para_meta(self, pos):
+    def _para_nl(self, pos):
         for ch in self.chars[pos:]:
             if ch["c"] == "\n":
-                return ch["bullet"]
-        return False
+                return ch
+        return {"bullet": False, "pstyle": {}}
+
+    def _para_meta(self, pos):
+        return self._para_nl(pos)["bullet"]
+
+    def _newlines(self, s, e):
+        """The newline chars of every paragraph overlapping [s, e)."""
+        out, start = [], 1
+        for i, ch in enumerate(self.chars, 1):
+            if ch["c"] == "\n":
+                if start < e and i + 1 > s:
+                    out.append(ch)
+                start = i + 1
+        return out
 
     def insert(self, index, text):
         pos = index - 1
         assert 1 <= index <= len(self.chars), index
         src = self.chars[pos - 1] if pos > 0 and self.chars[pos - 1]["c"] != "\n" else self.chars[pos]
-        bullet = self._para_meta(pos)
+        nl = self._para_nl(pos)
         new = []
         for c in text:
             ch = {"c": c, "style": copy.deepcopy(src["style"])}
             if c == "\n":
-                ch["bullet"] = bullet
+                ch["bullet"], ch["pstyle"] = nl["bullet"], copy.deepcopy(nl.get("pstyle", {}))
             new.append(ch)
         self.chars[pos:pos] = new
 
@@ -135,6 +152,20 @@ class FakeDoc:
             self.delete(r["range"]["startIndex"], r["range"]["endIndex"])
         elif kind == "updateTextStyle":
             self.style(r["range"]["startIndex"], r["range"]["endIndex"], r["textStyle"], r["fields"])
+        elif kind == "createParagraphBullets":
+            assert r["bulletPreset"] == "BULLET_DISC_CIRCLE_SQUARE"
+            for nl in self._newlines(r["range"]["startIndex"], r["range"]["endIndex"]):
+                nl["bullet"] = "new-list"
+        elif kind == "deleteParagraphBullets":
+            for nl in self._newlines(r["range"]["startIndex"], r["range"]["endIndex"]):
+                nl["bullet"] = False
+        elif kind == "updateParagraphStyle":
+            for nl in self._newlines(r["range"]["startIndex"], r["range"]["endIndex"]):
+                for f in r["fields"].split(","):
+                    if f in r["paragraphStyle"]:
+                        nl["pstyle"][f] = copy.deepcopy(r["paragraphStyle"][f])
+                    else:
+                        nl["pstyle"].pop(f, None)
         else:
             raise AssertionError(f"unexpected request {kind}")
 
@@ -168,9 +199,10 @@ class FakeDoc:
                 run.append(c)
             elements.append(self._el(run_start, run))
             end = start + len(cur)
-            para = {"elements": elements, "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"}}
+            para = {"elements": elements, "paragraphStyle": {"namedStyleType": "NORMAL_TEXT",
+                                                             **copy.deepcopy(ch.get("pstyle") or {})}}
             if ch["bullet"]:
-                para["bullet"] = {"listId": "kix.list1"}
+                para["bullet"] = {"listId": "kix.list1" if ch["bullet"] is True else ch["bullet"]}
             content.append({"startIndex": start, "endIndex": end, "paragraph": para})
             start, cur = end, []
         return {"documentId": "x", "body": {"content": content}}

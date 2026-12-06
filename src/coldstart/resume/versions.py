@@ -39,6 +39,13 @@ def base_check_passed(conn, template_doc_id, original_sha256):
     return bool(row and row["passed"])
 
 
+def base_check_path(conn, template_doc_id, original_sha256):
+    """The export of the latest passing base check (the layout model calibrates against it)."""
+    row = conn.execute("""SELECT path FROM resume_base_checks WHERE template_doc_id = ? AND original_sha256 = ?
+                          AND passed = 1 ORDER BY id DESC LIMIT 1""", (template_doc_id, original_sha256)).fetchone()
+    return Path(row["path"]) if row and row["path"] else None
+
+
 def latest(conn, lead_id, status="passed"):
     q = "SELECT * FROM resume_versions WHERE lead_id = ?" + (" AND status = ?" if status else "")
     args = (lead_id, status) if status else (lead_id,)

@@ -77,9 +77,22 @@ def same_skill(a, b):
     return bool(alnum(a)) and _canon(a) == _canon(b)
 
 
+MAX_LINES = 3
+
+
 def categories(bank):
-    """The original resume's category labels, in order."""
-    return list(dict.fromkeys(s.get("category") for s in bank.get("skills") or [] if s.get("category")))
+    """The original (main) resume's category labels, in order."""
+    main = bank.get("main_source")
+    return list(dict.fromkeys(s.get("category") for s in bank.get("skills") or []
+                              if s.get("category") and (not main or s.get("source") in (None, main))))
+
+
+def allowed_labels(bank, extra=()):
+    """Labels a tailored skills line may use: the main resume's, every label any of Aryan's resumes
+    uses (bank.skill_categories, from `resume merge`), and labels he pre-approves in config."""
+    out = categories(bank) + [c["label"] for c in bank.get("skill_categories") or [] if c.get("label")]
+    out += [x for x in extra or [] if x]
+    return list(dict.fromkeys(out))
 
 
 def familiar(bank):
@@ -290,13 +303,14 @@ def _added_tools(old, new, vocab):
     return [t for t in new_terms(old, new, vocab) if alnum(t)]
 
 
-def resolve(bank, cands, items, *, job_text="", missing=(), vocab=()):
+def resolve(bank, cands, items, *, job_text="", missing=(), vocab=(), labels=None):
     """Check the LLM's skills items [{category, name, source?, renamed_from?}] against the candidates.
 
     Returns (violations, section) where section = {category: [{name, source, renamed_from?, evidence?}]}
-    holds only the valid items, every original category in order, JD-matching skills first."""
+    holds only the valid items: 1-3 lines under allowed labels (default: the original categories), in
+    label order, JD-matching skills first."""
     out = []
-    cats = categories(bank)
+    cats = list(labels) if labels else categories(bank)
     section = {c: [] for c in cats}
     used = set()
     for it in items:
@@ -344,15 +358,16 @@ def resolve(bank, cands, items, *, job_text="", missing=(), vocab=()):
         if base.source == "evidence":
             entry["evidence"] = list(base.bullets)
         section[cat].append(entry)
-    budget = line_budgets(bank)
-    for cat in cats:
-        if not section[cat]:
-            out.append(Violation("empty_skill_category", f"{cat}: keep at least one skill on this line"))
-        section[cat] = order_by_job(section[cat], job_text)
+    budget = max(line_budgets(bank).values(), default=120)
+    section = {c: order_by_job(v, job_text) for c, v in section.items() if v}
+    if len(section) > MAX_LINES:
+        out.append(Violation("too_many_skill_lines", f"{len(section)} skill lines ({', '.join(section)}); "
+                             f"use 1 to {MAX_LINES}"))
+    for cat in section:
         n = len(line_text(cat, [e["name"] for e in section[cat]]))
-        if n > LINE_SLACK * budget[cat]:
+        if n > LINE_SLACK * budget:
             out.append(Violation("skills_line_too_long", f"{cat}: {n} characters, the longest original line is "
-                                 f"{budget[cat]}; it must fit on ONE line: remove the least relevant skills"))
+                                 f"{budget}; it must fit on ONE line: remove the least relevant skills"))
     return out, section
 
 

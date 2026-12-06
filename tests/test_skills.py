@@ -211,9 +211,15 @@ def test_rename_may_name_tools_only_if_they_are_candidates(rcfg):
     assert rules(v) == ["rename_adds_skill"] and "QLoRA" in str(v[0])
 
 
-def test_every_category_is_kept_and_jd_matches_come_first(rcfg):
+def test_one_to_three_lines_and_jd_matches_come_first(rcfg):
     (v, _), bank, cands = check(rcfg, [item("Python", "Languages"), item("vLLM", "Machine Learning")])
-    assert rules(v) == ["empty_skill_category"]
+    assert v == []                                         # a category may now be dropped (1-3 lines)
+    sel = T.complete(bank, T.normalize(good_output(skills=[item("Python", "Languages")])), rcfg, cands, JD)
+    assert list(sel["skills"]) == ["Languages"]
+    four = SK.resolve(bank, cands, [item("Python", "A"), item("vLLM", "B"), item("Docker", "C"),
+                                    item("PyTorch", "D")], labels=["A", "B", "C", "D"])[0]
+    assert rules(four) == ["too_many_skill_lines"]
+    assert rules(SK.resolve(bank, cands, [item("Python", "Tools")])[0]) == ["unknown_skill_category"]
     skills = [item("Docker", "Generative AI"), item("Pinecone", "Generative AI", "evidence"),
               item("Python", "Languages"), item("PyTorch", "Machine Learning"), item("vLLM", "Machine Learning")]
     jd = JD + " We use Pinecone."

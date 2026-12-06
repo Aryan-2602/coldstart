@@ -45,8 +45,10 @@ TAILOR_SCHEMA = {
             "renamed_from": {"type": "string"}}, "required": ["category", "name", "source"]}},
         "jd_keywords": {"type": "array", "items": {"type": "string"}},
         "gaps": {"type": "array", "items": {"type": "string"}},
+        "scores": {"type": "array", "items": {"type": "object", "properties": {
+            "id": {"type": "string"}, "score": {"type": "number"}}, "required": ["id", "score"]}},
     },
-    "required": ["title_choice", "bullets", "projects", "skills", "jd_keywords", "gaps"],
+    "required": ["title_choice", "bullets", "projects", "skills", "jd_keywords", "gaps", "scores"],
 }
 
 TAILOR_SYSTEM = """You tailor Aryan's resume to one job by SELECTING from his reviewed bullet bank. You never
@@ -63,8 +65,10 @@ write new content.
   Bank text marks the original resume's formatting: **bold** and [link text](url). Keep that markup on
   the words you keep; never bold a phrase that isn't bold in the bank and never add a link.
 - projects: {min_projects} to {max_projects} project ids, most relevant first.
-- skills: the TECHNICAL SKILLS section, rebuilt for this job from CANDIDATE SKILLS only. Use the SAME
-  category labels as the original ({categories}); every category keeps at least one skill. For each skill
+- scores: EVERY bullet id, role id, project id and achievement id in the bank, each with its relevance
+  to this job from 0 (irrelevant) to 1 (exactly what they need). Code uses these to fill one page.
+- skills: the TECHNICAL SKILLS section, rebuilt for this job from CANDIDATE SKILLS only, as 1 to 3
+  lines. category = the line's label, copied exactly from ALLOWED LABELS ({categories}). For each skill
   give category, name and source (bank | evidence, as listed).
     * ADD evidence skills the job asks for or that fit it; REMOVE the ones least relevant to the job;
       put skills the job names first in each category.
@@ -196,6 +200,12 @@ def normalize(out):
             {"bank_id": str(b.get("bank_id")), "text": " ".join(str(b.get("text", "")).split())})
     for k in ("projects", "jd_keywords", "gaps"):
         sel[k] = [str(x) for x in out.get(k) or []]
+    sel["scores"] = {}
+    for x in out.get("scores") or []:
+        try:
+            sel["scores"][str(x.get("id"))] = min(1.0, max(0.0, float(x.get("score"))))
+        except (TypeError, ValueError, AttributeError):
+            continue
     for x in out.get("skills") or []:
         if isinstance(x, dict):
             sel["skills"].append({k: x.get(k) for k in ("category", "name", "source", "renamed_from")
@@ -289,7 +299,8 @@ def selection_checks(cfg, bank, sel, source_text, cands=None):
         out.append(Violation("no_skills", "rebuild the skills section from CANDIDATE SKILLS"))
     else:
         cands = SK.candidates(bank) if cands is None else cands
-        out += SK.resolve(bank, cands, sel["skills"], job_text=source_text, missing=missing, vocab=vocab)[0]
+        out += SK.resolve(bank, cands, sel["skills"], job_text=source_text, missing=missing, vocab=vocab,
+                          labels=SK.allowed_labels(bank, rc.get("skill_labels")))[0]
     return out, gaps
 
 
@@ -307,17 +318,18 @@ def complete(bank, sel, cfg, cands=None, source_text=""):
                                    for b in projs[pid]["bullets"][:cfg["resume"]["max_bullets_per_role"]]]
     if isinstance(sel["skills"], list):
         cands = SK.candidates(bank) if cands is None else cands
-        sel["skills"] = SK.resolve(bank, cands, sel["skills"], job_text=source_text,
-                                   vocab=vocab_for(bank, []))[1]
+        sel["skills"] = SK.resolve(bank, cands, sel["skills"], job_text=source_text, vocab=vocab_for(bank, []),
+                                   labels=SK.allowed_labels(bank, cfg["resume"].get("skill_labels")))[1]
     return sel
 
 
 def rewritten(bank, sel):
     """[(bank_id, original, rewrite)] for bullets whose text was changed."""
-    idx = B.bullet_index(bank)
-    return [(it["bank_id"], B.plain(idx[it["bank_id"]][1]["text"]), B.plain(it["text"]))
+    idx = {bid: b["text"] for bid, (_, b) in B.bullet_index(bank).items()}
+    idx.update({a["id"]: a["text"] for a in bank.get("achievements") or []})
+    return [(it["bank_id"], B.plain(idx[it["bank_id"]]), B.plain(it["text"]))
             for items in sel["bullets"].values() for it in items
-            if it["bank_id"] in idx and it["text"].strip() != idx[it["bank_id"]][1]["text"].strip()]
+            if it["bank_id"] in idx and it["text"].strip() != idx[it["bank_id"]].strip()]
 
 
 def judge_check(judge, bank, sel, source_text):
@@ -422,6 +434,9 @@ def bank_block(bank):
     for p in bank["projects"]:
         lines.append(f"[{p['id']}] {p['name']}")
         lines += [f"  [{b['id']}] {b['text']}" for b in p["bullets"]]
+    if bank.get("achievements"):
+        lines.append("ACHIEVEMENTS:")
+        lines += [f"  [{a['id']}] {a['text']}" for a in bank["achievements"]]
     return "\n".join(lines)
 
 
@@ -439,7 +454,7 @@ def tailor_prompt(cfg, bank, lead, src, feedback=None, cands=None):
     cands = SK.candidates(bank) if cands is None else cands
     system = TAILOR_SYSTEM.format(max_bullets=rc["max_bullets_per_role"], max_projects=rc["max_projects"],
                                   min_projects=min(2, len(bank["projects"])),
-                                  categories=" / ".join(SK.categories(bank)))
+                                  categories=" / ".join(SK.allowed_labels(bank, rc.get("skill_labels"))))
     user = (f"COMPANY: {lead['company']}\nRECIPIENT TITLE: {lead['title'] or 'unknown'}\n\n"
             f"JOB:\n{src}\n\nBULLET BANK:\n{bank_block(bank)}\n\n"
             f"CANDIDATE SKILLS (by original category; nothing else may be listed):\n{SK.candidates_block(bank, cands)}")
@@ -492,3 +507,65 @@ def tailor_lead(cfg, bank, lead, src, writer, judge=None, *, sleep=None, cands=N
             break
         feedback = (a.output, [str(x) for x in a.violations])
     return Result(lead["id"], attempts)
+
+
+# ---- widow rewrites (component 6 v2) ------------------------------------------------------------
+
+WIDOW_SCHEMA = {"type": "object", "properties": {"rewrites": {"type": "array", "items": {
+    "type": "object", "properties": {"bank_id": {"type": "string"}, "text": {"type": "string"}},
+    "required": ["bank_id", "text"]}}}, "required": ["rewrites"]}
+
+WIDOW_SYSTEM = """Each bullet below wraps so that its LAST LINE holds only a word or two (a widow). Shorten
+each one just enough to lose that last line: drop or tighten a few words. Rules:
+- keep EVERY number exactly; add no number, tool, technology, company or other name;
+- keep the meaning: same work, same scope, same results;
+- keep the **bold** and [text](url) markup on the words you keep; never bold anything new;
+- the result must be SHORTER than the original. If you can't, return the original unchanged."""
+
+
+def widow_rewrites(writer, judge, bank, items, measure, *, sleep=None):
+    """items: [(bank_id, markup, kind)] whose last line is a widow. Returns (accepted {bank_id: markup},
+    log [(bank_id, outcome)]). A rewrite is used only if it passes the same critic as any rephrase
+    (numbers, new terms, markup, length), loses the widow, and the judge scores its meaning 5/5."""
+    if not items:
+        return {}, []
+    writer = RetryingLLM(writer, sleep=sleep)
+    judge = RetryingLLM(judge or writer, sleep=sleep)
+    vocab = vocab_for(bank, [])
+    user = "BULLETS:\n" + "\n".join(f"[{bid}] {text}" for bid, text, _ in items)
+    try:
+        out = writer.complete_json(WIDOW_SYSTEM, user, WIDOW_SCHEMA)
+    except (LLMConfigError, LLMTransientError) as e:
+        return {}, [(bid, f"not rewritten: {e}") for bid, _, _ in items]
+    got = {str(r.get("bank_id")): " ".join(str(r.get("text", "")).split()) for r in out.get("rewrites") or []}
+    cands, log = {}, []
+    for bid, text, kind in items:
+        new = got.get(bid)
+        if not new or new.strip() == text.strip():
+            log.append((bid, "kept: no shorter version"))
+            continue
+        v = rewrite_violations(bid, text, new, vocab)
+        if len(B.plain(new)) >= len(B.plain(text)):
+            v.append(Violation("not_shorter", bid))
+        lines_old, last_old = measure(text, kind)
+        lines_new, last_new = measure(new, kind)
+        if lines_new >= lines_old and last_new < 0.2:
+            v.append(Violation("still_a_widow", bid))
+        if v:
+            log.append((bid, "rejected: " + "; ".join(str(x) for x in v)))
+            continue
+        cands[bid] = new
+    if not cands:
+        return {}, log
+    sel = {"bullets": {"widows": [{"bank_id": bid, "text": t} for bid, t in cands.items()]}, "projects": [],
+           "skills": {}}
+    try:
+        r, jv = judge_check(judge, bank, sel, "(shortening only; relevance is not being judged here)")
+    except (LLMConfigError, LLMTransientError) as e:
+        return {}, log + [(bid, f"not judged: {e}") for bid in cands]
+    if any(x.rule == "judge_failed" for x in jv):
+        return {}, log + [(bid, "rejected: the judge failed") for bid in cands]
+    bad = {x.detail.split(":")[0] for x in jv if x.rule in ("meaning_changed", "judge_missing_bullet")}
+    accepted = {bid: t for bid, t in cands.items() if bid not in bad}
+    log += [(bid, "rewritten" if bid in accepted else "rejected by the judge") for bid in cands]
+    return accepted, log

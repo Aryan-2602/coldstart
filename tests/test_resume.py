@@ -268,6 +268,7 @@ def test_rewrites_that_change_facts_fail(rcfg, text, expected):
 
 
 def test_bullet_must_exist_and_belong_to_its_section(rcfg):
+    rcfg["resume"]["max_bullets_per_role"] = 3
     out = good_output()
     out["bullets"].append({"section_id": "agie", "bank_id": "convexia-b2", "text": RL})
     out["bullets"].append({"section_id": "agie", "bank_id": "made-up", "text": "x"})

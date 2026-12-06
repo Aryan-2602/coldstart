@@ -743,19 +743,34 @@ def _resume_tailor(a, conn, cfg, rc):
         print(f"not tailored: {final.status}; sends keep using the base resume")
         return 1
     path = R.out_path(rc["out_dir"], lead["company"], _date.today())
-    gdoc_id, problems, dropped_skills = None, [], []
+    gdoc_id, problems, dropped_skills, dropped = None, [], [], []
+    from .resume import layout as LY
     try:
         if rc["renderer"] == "gdocs":
-            from .resume import gdocs
-            res = gdocs.render(_gdocs_client(cfg), rc, bank, final.selection, company=lead["company"],
-                               day=_date.today(), out_path=path, original_pdf=original, layout_bank=full_bank,
-                               main_source=original.name)
-            sel, dropped, gdoc_id, problems = res.selection, res.dropped, res.doc_id, res.problems
-            dropped_skills = res.dropped_skills
+            from .resume import fill
+            base_pdf = V.base_check_path(conn, rc["template_doc_id"], B.sha256_file(original))
+            if base_pdf is None or not base_pdf.exists():
+                print("error: the base-check export is missing; re-run `coldstart resume render-base`", file=sys.stderr)
+                return 2
+
+            def widows(items, measure):
+                accepted, log = T.widow_rewrites(model, None, bank, items, measure)
+                for bid, outcome in log:
+                    print(f"  widow {bid}: {outcome}")
+                return accepted, log
+
+            res = fill.render_optimized(_gdocs_client(cfg), rc, full_bank, bank, final.selection,
+                                        company=lead["company"], day=_date.today(), out_path=path,
+                                        original_pdf=original, base_pdf=base_pdf, main_source=original.name,
+                                        job_text=src, keywords=(final.gaps or {}).get("keywords", []),
+                                        widow_rewriter=widows)
+            sel, gdoc_id, problems = res.selection, res.doc_id, res.problems
+            critic["optimizer"] = res.report
+            _print_optimizer(res.report)
         else:
             sel, dropped = R.render(bank, final.selection, path=path, template=rc.get("template"))
             print("note: renderer = typst: APPROXIMATE FORMAT (not your Google Doc)")
-    except R.RenderError as e:
+    except (R.RenderError, LY.LayoutError) as e:
         V.store(conn, lead["id"], status="rejected", bank_sha256=bank_sha, selection=final.selection,
                 critic={**critic, "render": str(e)}, gaps=final.gaps)
         print(f"error: render failed: {e}", file=sys.stderr)
@@ -777,6 +792,7 @@ def _resume_tailor(a, conn, cfg, rc):
     print(f"wrote {path} (version #{vid}, 1 page, "
           + ("format identical to your resume, " if rc["renderer"] == "gdocs" else "")
           + "ATS text check passed"
+          + (f", {critic['optimizer']['capacity']['fill']:.1%} full" if critic.get("optimizer") else "")
           + (f", dropped {len(dropped)} bullet(s) to fit" if dropped else "")
           + (f", dropped {len(dropped_skills)} skill(s) so every skills line fits" if dropped_skills else "") + ")"
           + (f"\n  Google Doc: https://docs.google.com/document/d/{gdoc_id}/edit" if gdoc_id else ""))
@@ -784,6 +800,31 @@ def _resume_tailor(a, conn, cfg, rc):
     if not rc["tailor"]:
         print("note: [resume] tailor = false, so send-new still attaches the base resume")
     return 0
+
+
+def _print_optimizer(rep, out=print):
+    c = rep["capacity"]
+    out(f"Page: {c['lines']} lines (template {c['base_lines']}, allowed {c['line_range'][0]}-{c['line_range'][1]}); "
+        f"bottom {c['bottom']}pt of {c['capacity_bottom']}pt (min {c['min_bottom']}pt), {c['fill']:.1%} full")
+    out("Skills scheme: " + " | ".join(f"{k}: {', '.join(v)}" for k, v in rep["scheme"]["chosen"].items()))
+    other = [f"{'+'.join(l)} ({n} lines, {'ok' if ok else 'drops a JD skill'})"
+             for l, n, _, ok in rep["scheme"]["considered"] if l != list(rep["scheme"]["chosen"])]
+    if other:
+        out("  also considered: " + "; ".join(other))
+    u = rep["units"]
+    if u["blocks_added"] or u["blocks_dropped"]:
+        out(f"Blocks added: {', '.join(u['blocks_added']) or 'none'}; dropped: {', '.join(u['blocks_dropped']) or 'none'}")
+    for title, key in (("Units added", "added"), ("Units dropped", "dropped")):
+        if u[key]:
+            out(f"{title} (score / value):")
+            for bid, sc, val, text in u[key]:
+                out(f"  {bid}  {sc} / {val}  {text}")
+    if rep.get("widow_rewrites"):
+        out("Widows: " + "; ".join(f"{b}: {o}" for b, o in rep["widow_rewrites"]))
+    if rep.get("widows"):
+        out("Widows left (penalised): " + ", ".join(rep["widows"]))
+    if len(rep.get("iterations") or []) > 1:
+        out("Iterations: " + "; ".join(f"{i['lines']} lines -> {i['pages']}p, {i['bottom']}pt" for i in rep["iterations"]))
 
 
 def _print_gaps(gaps):
@@ -822,10 +863,13 @@ def _resume_show(a, conn, cfg, rc):
     for e in bank["experience"]:
         t = sel["title_choice"].get(e["id"], e["official_title"])
         print(f"  {e['org']}: {t}" + ("" if t == e["official_title"] else f"   (official: {e['official_title']})"))
-    print("\nBullets vs. the base resume (= keep, ~ rephrased, - left out):")
+    print("\nBullets vs. the bank (= keep, ~ rephrased, - left out):")
     for sid, (kind, s) in secs.items():
         if kind == "project" and sid not in sel["projects"]:
             print(f"  [{s['name']}] - project left out")
+            continue
+        if kind == "experience" and "roles" in sel and sid not in sel["roles"]:
+            print(f"  [{s['org']}] - role not shown" + ("  (unreviewed)" if s.get("reviewed") is False else ""))
             continue
         print(f"  [{s.get('org') or s.get('name')}]")
         chosen = {it["bank_id"]: it["text"] for it in sel["bullets"].get(sid, [])}
@@ -836,6 +880,16 @@ def _resume_show(a, conn, cfg, rc):
                 print(f"    = {b['text']}")
             else:
                 print(f"    ~ {b['text']}\n      -> {chosen[b['id']]}")
+    if sel.get("achievements") is not None:
+        print("  [Achievements]")
+        chosen = {it["bank_id"]: it["text"] for it in sel["achievements"]}
+        for x in bank.get("achievements") or []:
+            if x["id"] not in chosen:
+                print(f"    - {x['text']}")
+            elif norm(chosen[x["id"]]) == norm(x["text"]):
+                print(f"    = {x['text']}")
+            else:
+                print(f"    ~ {x['text']}\n      -> {chosen[x['id']]}")
     from .resume import skills as SK
     texts = SK.bullet_texts(bank)
     print("\nSkills vs. the base resume (+ added, - removed, ~ renamed):")
@@ -851,6 +905,9 @@ def _resume_show(a, conn, cfg, rc):
         if d["removed"]:
             print(f"    - {', '.join(d['removed'])}")
     critic = json.loads(row["critic_json"] or "{}")
+    if critic.get("optimizer"):
+        print()
+        _print_optimizer(critic["optimizer"])
     if critic.get("skills_dropped_to_fit"):
         print("Skills dropped so their line fits: " + ", ".join(f"{n} ({c})" for c, n in critic["skills_dropped_to_fit"]))
     if critic.get("dropped_to_fit"):

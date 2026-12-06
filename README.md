@@ -218,6 +218,27 @@ gap and never added.
    format and is labelled so. Each tailor run is stored in `resume_versions` (path, sha256, bank sha256,
    Google Doc id, selection, critic, gaps). `coldstart resume show <lead>` prints the titles, the bullet
    diff, the skills diff (added with the bullets that evidence them, removed, renamed) and the gaps.
+   **v2: one full page.** With the gdocs renderer the LLM also scores every bullet, role, project
+   and achievement (0–1) for the job, and the page is *optimized* instead of taken from that pick:
+   - `layout.py` measures every line with the real Times New Roman metrics and wraps like Docs; it is
+     calibrated on the base export (all 59 lines predicted exactly, bottom within 0.7pt). Capacity is the
+     original's last bottom (755.2pt) + 3pt; the page must be ≥ 97% full.
+   - skills: the 1–3 line scheme that frees the most lines without dropping a JD-matching skill
+     (merges such as "ML & GenAI" only under labels from your resumes or `skill_labels`/`skill_merges`).
+   - `optimize.py`: a group knapsack over predicted line counts (role blocks, project blocks,
+     achievements; every template role keeps ≥ 1 bullet; ≤ `max_bullets_per_role`; template order, added
+     roles placed by date). Value = score + recency + quantified result + JD-keyword coverage − 0.2 for a
+     widow (last line < 20%), unless a light rewrite that passes the critic and the judge removes it.
+   - render, export, measure: overflow → re-plan one line shorter; underfill → one longer (≤ 5 times,
+     a fresh copy each). New bullets are split from a bullet of the same block; a new role/project block
+     is inserted before an existing header (inheriting its tab stops) with the template's title and
+     bullet paragraph styles copied; every run is styled from template runs; stray fonts are cleaned.
+   - `resume show` adds lines used / capacity, the scheme, units added/dropped with scores, and widows.
+   **Bank v2**: `coldstart resume merge` folds your other resumes (resume/*.pdf) into the bank with
+   provenance; same-role bullets become alternatives, duplicates collapse, new roles/projects/skills
+   arrive unreviewed, and the same achievement with different numbers goes to `resume/conflicts.yaml`
+   (neither version is used until you set `chosen:`). `coldstart resume review` lists what's waiting
+   (`--approve ID ...`); unreviewed items are simply left out of tailoring.
 6. **Attach.** With `[resume] tailor = true`, `send-new` attaches the lead's latest passing tailored resume
    (if the file is still there with its recorded sha256), else `sender.resume_path`, and records the file in
    the `sent` event. The follow-up attaches that same file; if it has gone missing the follow-up is skipped

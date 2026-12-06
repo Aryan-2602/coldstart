@@ -65,8 +65,12 @@ subject_rule = "short and specific to the company or role, no clickbait"
 
 [resume]
 tailor = false                  # true: send-new attaches the lead's latest passing tailored resume
-max_bullets_per_role = 3
+max_bullets_per_role = 4        # the one-page optimizer fills the page up to this many per role/project
 max_projects = 3
+skill_labels = []               # extra skills-line labels you pre-approve (besides those on your resumes)
+# merges the optimizer may use to free a line (3 -> 2 skill lines); labels must be approved:
+# skill_merges = [{ label = "ML & GenAI", parts = ["Machine Learning", "Generative AI"] }]
+skill_merges = []
 bank_path = "resume/bank.yaml"  # from `coldstart resume extract`; review it, then set reviewed: true
 skills_evidence_path = "resume/skills_evidence.yaml"  # written by `coldstart resume check`: skills named in your bullets
 out_dir = "resume/out"          # tailored PDFs: <company-slug>_<YYYY-MM-DD>.pdf
