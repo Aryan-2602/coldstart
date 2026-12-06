@@ -75,6 +75,8 @@ write new content.
     * each line's label decides which skill TYPES it may hold (see LABELS): never put a skill under a
       label for another type (PostgreSQL is not a Language, Pinecone is not Machine Learning, Docker is
       not Generative AI). Pick the 1-3 labels whose types best cover what the job needs.
+    * if the job is about deploying / running production systems, one line must be a cloud/infra label
+      (type data_infra: AWS, GCP, Docker, ...).
     * each line must still fit on ONE line: keep it no longer than the original line's characters.
     * RENAME only to fix spelling, casing or the standard name of the SAME skill, and then give
       renamed_from = the candidate's name exactly (VLLM -> vLLM, PeFT -> PEFT, Node,js -> Node.js;
@@ -318,9 +320,13 @@ def selection_checks(cfg, bank, sel, source_text, cands=None):
         out.append(Violation("no_skills", "rebuild the skills section from CANDIDATE SKILLS"))
     else:
         cands = SK.candidates(bank) if cands is None else cands
-        out += SK.resolve(bank, cands, sel["skills"], job_text=source_text, missing=missing, vocab=vocab,
-                          labels=SK.allowed_labels(bank, rc.get("skill_labels")),
-                          label_cfg=rc.get("skill_label_types"))[0]
+        sv, section = SK.resolve(bank, cands, sel["skills"], job_text=source_text, missing=missing, vocab=vocab,
+                                 labels=SK.allowed_labels(bank, rc.get("skill_labels")),
+                                 label_cfg=rc.get("skill_label_types"))
+        out += sv
+        infra = SK.infra_line_violation(section, cands, source_text, rc.get("skill_label_types"))
+        if infra:
+            out.append(infra)
     return out, gaps
 
 

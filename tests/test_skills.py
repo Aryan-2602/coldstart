@@ -213,6 +213,8 @@ def test_rename_may_name_tools_only_if_they_are_candidates(rcfg):
 
 def test_one_to_three_lines_and_jd_matches_come_first(rcfg):
     (v, _), bank, cands = check(rcfg, [item("Python", "Languages"), item("vLLM", "Machine Learning")])
+    assert [x.rule for x in v] == ["missing_infra_line"]   # the JD deploys on Kubernetes: needs an infra line
+    (v, _), bank, cands = check(rcfg, [item("Python", "Languages"), item("Docker", "Generative AI")])
     assert v == []                                         # a category may now be dropped (1-3 lines)
     sel = T.complete(bank, T.normalize(good_output(skills=[item("Python", "Languages")])), rcfg, cands, JD)
     assert list(sel["skills"]) == ["Languages"]
@@ -347,3 +349,22 @@ def test_every_skill_gets_a_type_and_guesses_are_flagged(tmp_path):
     assert notes[(("skills", "Quantum Widgets"), "type")] == "type guessed: check it"
     assert (("skills", "PyTorch"), "type") not in notes
     assert B.check(B.load(tmp_path / "bank.yaml")) == []
+
+
+def test_deployment_focused_jobs_need_a_cloud_infra_line(rcfg):
+    rcfg["resume"]["skill_label_types"] = {}
+    bank = make_bank()
+    bank["skills"].append({"name": "AWS", "category": "Generative AI", "level": "proficient"})
+    bank["skills_categories"] = None
+    _, kept, _ = evidence(bank)
+    cands = SK.candidates(bank, kept)
+    no_infra = [item("Python", "Languages"), item("vLLM", "Generative AI")]
+    jd = "We deploy production AI systems for enterprises."
+    rcfg["resume"]["skill_labels"] = ["Cloud & Infra"]
+    v, _ = T.selection_checks(rcfg, bank, T.normalize(good_output(skills=no_infra)), jd, cands)
+    assert "missing_infra_line" in [x.rule for x in v]
+    with_infra = no_infra + [item("AWS", "Cloud & Infra"), item("Docker", "Cloud & Infra")]
+    v, _ = T.selection_checks(rcfg, bank, T.normalize(good_output(skills=with_infra)), jd, cands)
+    assert "missing_infra_line" not in [x.rule for x in v]
+    v, _ = T.selection_checks(rcfg, bank, T.normalize(good_output(skills=no_infra)), "Research on LLM reasoning.", cands)
+    assert "missing_infra_line" not in [x.rule for x in v]

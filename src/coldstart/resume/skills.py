@@ -78,6 +78,22 @@ def same_skill(a, b):
 
 
 MAX_LINES = 3
+DEPLOY_RE = re.compile(r"deploy|production|infrastructure|\bcloud\b|\bscal|platform|mlops|operationali[sz]|"
+                       r"\bops\b|reliab|kubernetes|serving", re.I)
+
+
+def deployment_focused(job_text):
+    return bool(DEPLOY_RE.search(job_text or ""))
+
+
+def infra_line_violation(section, cands, job_text, label_cfg=None):
+    """A deployment-focused job must have a skills line that holds cloud/infra skills (when Aryan has any)."""
+    if not deployment_focused(job_text) or not any(c.type == "data_infra" for c in cands):
+        return None
+    if any("data_infra" in label_types(l, label_cfg) for l in section):
+        return None
+    return Violation("missing_infra_line", "this job is about deploying production systems: one line must be a "
+                     "cloud/infra label (data_infra) with skills like AWS, GCP, Docker; drop the least relevant line")
 
 
 def categories(bank):

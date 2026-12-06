@@ -70,8 +70,7 @@ class Measure:
 
 
 SKILL_FILL = 0.85
-DEPLOY_RE = re.compile(r"deploy|production|infrastructure|\bcloud\b|\bscal|platform|mlops|operationali[sz]|"
-                       r"\bops\b|reliab|kubernetes|serving", re.I)
+DEPLOY_RE = SK.DEPLOY_RE
 
 
 def skill_rank(c, job_text, page_text, deploy):
