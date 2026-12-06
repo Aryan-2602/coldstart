@@ -16,8 +16,10 @@
          header text runs are copied with their original text styles. No paragraph style is ever made up.
        - title swap: replace only the title text on the role's title line (tab + date untouched)
        - skills: replace the comma list after each "<Category>:" label (label untouched)
-  4. drive.files.export(application/pdf) -> resume/out/<company>_<date>.pdf; must be exactly 1 page,
-     else drop the lowest-ranked bullet and redo in a fresh copy (<= 5 times).
+  4. drive.files.export(application/pdf) -> resume/out/<company>_<date>.pdf. Each skills line must
+     fit on ONE line: if one wraps, drop its least relevant (last) skill and redo in a fresh copy,
+     before any bullet is dropped. Then it must be exactly 1 page, else drop the lowest-ranked bullet
+     and redo in a fresh copy (<= 5 times).
   5. fidelity.check against the original PDF; any difference fails the version.
 """
 import io
@@ -26,6 +28,7 @@ from dataclasses import dataclass, field
 
 from . import bank as B
 from . import fidelity as FID
+from . import skills as SK
 from .render import RenderError, drop_lowest
 from .textmatch import alnum, norm, similarity
 
@@ -411,9 +414,9 @@ def build_ops(layout, bank, sel):
         if src.id != slot.id:
             ops.append(copy_header(slot.header, src.header))
         _fill_slot(ops, slot.bullets, sel["bullets"].get(src.id, []), bank_text, layout.body_end)
-    cats = {s["name"]: s.get("category") for s in bank["skills"]}
+    by_cat = SK.lines(bank, sel["skills"])
     for cat, (p, k) in layout.skills.items():
-        names = [n for n in sel["skills"] if cats.get(n) == cat]
+        names = by_cat.get(cat, [])
         if not names:
             ops.append(delete_paras(p, p, layout.body_end))
             continue
@@ -448,6 +451,34 @@ def ats_missing(pdf_bytes, sel):
     return [w for w in want if "".join(norm(w).split()) not in t]
 
 
+def skill_line_wraps(pdf_bytes, lines):
+    """Categories whose "<Category>: a, b, c" line doesn't fit on one PDF line: the text line that
+    starts with the label holds less than the whole list (the rest wrapped onto the next line)."""
+    import pdfplumber
+    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        texts = [alnum(l["text"]) for page in pdf.pages for l in page.extract_text_lines()]
+    out = []
+    for cat, ns in lines.items():
+        if not ns:
+            continue
+        want = alnum(cat + ": " + ", ".join(ns))
+        got = next((t for t in texts if t.startswith(alnum(cat))), None)
+        if got is not None and len(got) + 2 < len(want):
+            out.append(cat)
+    return out
+
+
+def drop_skill(sel, cat):
+    """Drop the least relevant (last) skill on a category's line; None if only one is left."""
+    sk = sel["skills"]
+    if isinstance(sk, dict):
+        if len(sk.get(cat, [])) <= 1:
+            return None
+        e = sk[cat].pop()
+        return e["name"] if isinstance(e, dict) else str(e)
+    return None
+
+
 @dataclass
 class GDocsResult:
     selection: dict
@@ -455,6 +486,7 @@ class GDocsResult:
     doc_id: str
     pdf: bytes
     problems: list          # fidelity + ATS; empty = passed
+    dropped_skills: list = field(default_factory=list)     # [(category, name)] dropped so a line fits
 
 
 def doc_name(company, day):
@@ -462,13 +494,14 @@ def doc_name(company, day):
 
 
 def render(client, rc, bank, sel, *, company, day, out_path, original_pdf, max_drops=5,
-           fidelity=FID.check, ats=None, out=print):
+           fidelity=FID.check, ats=None, wraps=None, max_skill_drops=12, out=print):
     import json
     from pathlib import Path
     g = Guarded(client, rc["template_doc_id"])
     folder = g.folder(rc["out_folder_name"])
     sel = json.loads(json.dumps(sel))
-    dropped = []
+    dropped, dropped_skills = [], []
+    wraps = wraps or skill_line_wraps
     while True:
         doc_id = g.copy(g.template_id, doc_name(company, day), folder)
         doc = g.get(doc_id)
@@ -480,6 +513,18 @@ def render(client, rc, bank, sel, *, company, day, out_path, original_pdf, max_d
         if reqs:
             g.batch_update(doc_id, reqs)
         pdf = g.export_pdf(doc_id)
+        # a skills line that wraps loses its least relevant skill first, before any bullet goes
+        wrapped = wraps(pdf, SK.lines(bank, sel["skills"]))
+        if wrapped:
+            g.delete(doc_id)
+            cat = wrapped[0]
+            name = drop_skill(sel, cat) if len(dropped_skills) < max_skill_drops else None
+            if name is None:
+                raise GDocsError(f"the {cat!r} skills line still wraps"
+                                 + (f" after dropping {len(dropped_skills)} skills" if dropped_skills else ""))
+            dropped_skills.append((cat, name))
+            out(f"  {cat} line wraps: dropped {name!r}, re-rendering in a fresh copy")
+            continue
         n = pages(pdf)
         if n == 1:
             break
@@ -495,7 +540,7 @@ def render(client, rc, bank, sel, *, company, day, out_path, original_pdf, max_d
     Path(out_path).write_bytes(pdf)
     problems = list(fidelity(original_pdf, pdf))
     problems += [f"ATS: the PDF text is missing {m[:60]!r}" for m in (ats or ats_missing)(pdf, sel)]
-    return GDocsResult(sel, dropped, doc_id, pdf, problems)
+    return GDocsResult(sel, dropped, doc_id, pdf, problems, dropped_skills)
 
 
 def render_base(client, rc, *, day, out_path, original_pdf, fidelity=FID.check):

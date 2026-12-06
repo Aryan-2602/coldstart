@@ -161,21 +161,35 @@ gap and never added.
    existing bank without `--force`.
 2. **Review.** Add honest alternative titles to `approved_titles`, set skill levels
    (`expert | proficient | familiar`; familiar skills are never listed), then `reviewed: true`.
-   `resume tailor` refuses to run until then.
+   `resume tailor` refuses to run until then. `coldstart resume check` then finds the skills your bullets
+   name (an LLM lists them; code keeps a name only if it is verbatim in every bullet it cites) and writes
+   `resume/skills_evidence.yaml`: each skill, its category, its bullet ids, and whether it is a new
+   candidate, already in the bank, or excluded because the bank has it at `familiar`. It is rebuilt when
+   bank.yaml changes (or with `--force`); edit or prune it freely — every entry is re-verified on load.
 3. **Suggest (optional).** `coldstart resume suggest` reads public GitHub READMEs (unauthenticated REST API),
    the personal site, and optionally LinkedIn's data export (`--linkedin-export DIR`: Positions.csv,
    Projects.csv, Skills.csv; LinkedIn is never scraped). Each proposal must carry a source URL and a quote
    that is verbatim in that source (and contains every number in the bullet). They go to
    `resume/bank.suggestions.yaml`; nothing enters the bank until Aryan copies it over.
 4. **Tailor.** From the job description (`--jd FILE`) and/or the lead's `company_context`, the LLM returns
-   only a selection: a title per role, bank bullet ids with (possibly rephrased) text, 2–3 projects, skills,
-   JD keywords. The critic collects every violation:
+   only a selection: a title per role, bank bullet ids with (possibly rephrased) text, 2–3 projects, the
+   skills section, JD keywords. The critic collects every violation:
    - each title is in that role's `approved_titles` (exact match)
    - each bullet id exists and belongs to that role or project; a rephrase keeps every number (23% stays
      23%), adds no number, adds no proper noun / tool / tech name the original lacks ("Kubernetes",
      even lower-case), and is at most 1.15× the original's length
-   - 1–3 bullets per role, every role present, 2–3 projects; skills are bank skills that aren't `familiar`
-   - a separate judge call: meaning preserved 5/5 for every rephrased bullet, relevance to the job ≥ 3
+   - 1–3 bullets per role, every role present, 2–3 projects
+   - **skills** are rebuilt per job under the original category labels (Languages / Machine Learning /
+     Generative AI) and may be added, removed, reordered or renamed, from evidence only. A candidate is a
+     bank skill that isn't `familiar`, or a skill in `skills_evidence.yaml` (Pinecone named in the EduMate
+     bullet can be added; Kubernetes only in the JD cannot, and is a gap; a `familiar` skill never appears,
+     even if a bullet names it). A rename only fixes spelling, casing or the standard name of the same
+     skill (VLLM → vLLM, "LLM Fine-Tuning" → "Fine-tuning (QLoRA, PEFT)" when QLoRA is evidenced): it must
+     share a word with the original or be its acronym, any tool it adds must itself be a candidate, and the
+     judge must score it 5 ("Reinforcement Learning" → "Robotics" fails). Every category keeps ≥ 1 skill;
+     code puts the skills the job names first in each line
+   - a separate judge call: meaning preserved 5/5 for every rephrased bullet and every skill rename,
+     relevance to the job ≥ 3
    - gaps are computed by code (keywords that appear in the job text but nowhere in the bank) and reported
    Failures go back for up to two rewrites, with the same API-error handling as the email writer.
 5. **Render: through the original Google Doc** (`renderer = "gdocs"`, the default), so the format is
@@ -191,8 +205,9 @@ gap and never added.
      gets its header's text runs copied with their styles; extra bullet paragraphs are made only by
      splitting an existing bullet. The title swap replaces just the title text; skills replace just the
      list after the bold label. No font, size or paragraph style is ever made up.
-   - `drive.files.export` as PDF: exactly one page, else drop the lowest-ranked bullet and redo in a fresh
-     copy (up to 5 times). Then an ATS text check, and a **fidelity check** against the original PDF
+   - `drive.files.export` as PDF. Each skills line must still fit on ONE line: if one wraps, its least
+     relevant (last) skill is dropped and the doc redone in a fresh copy, before any bullet is touched.
+     Then exactly one page, else drop the lowest-ranked bullet and redo in a fresh copy (up to 5 times). Then an ATS text check, and a **fidelity check** against the original PDF
      (pdfplumber): page size, left/top/right content edges, fonts and sizes, and median line pitch must match
      within 0.5pt, with no character in a font the original doesn't use. Any difference → the version is
      stored as rejected and never attached.
@@ -201,7 +216,8 @@ gap and never added.
      refused until it has passed for the current template and original PDF.
    `renderer = "typst"` keeps the local Typst template (no Google access); its output is an approximate
    format and is labelled so. Each tailor run is stored in `resume_versions` (path, sha256, bank sha256,
-   Google Doc id, selection, critic, gaps).
+   Google Doc id, selection, critic, gaps). `coldstart resume show <lead>` prints the titles, the bullet
+   diff, the skills diff (added with the bullets that evidence them, removed, renamed) and the gaps.
 6. **Attach.** With `[resume] tailor = true`, `send-new` attaches the lead's latest passing tailored resume
    (if the file is still there with its recorded sha256), else `sender.resume_path`, and records the file in
    the `sent` event. The follow-up attaches that same file; if it has gone missing the follow-up is skipped

@@ -2,7 +2,7 @@
 
 The LLM returns a SELECTION, never free text:
   {title_choice: {exp_id: title}, bullets: {section_id: [{bank_id, text}]}, projects: [proj_id, ...],
-   skills: [names in order], jd_keywords: [...], gaps: [...]}
+   skills: {category: [{name, source, renamed_from?}]}, jd_keywords: [...], gaps: [...]}
 (on the wire it is lists of objects, which JSON-schema output handles better; `normalize` turns it
 into the dict form above, which is what is stored.)
 
@@ -12,9 +12,10 @@ Critic, all violations collected, same rewrite loop and API-error handling as th
     values) and adds none, adds no proper noun / tool / tech name absent from the original, and is at
     most 1.15x the original's length
   - 1..max_bullets_per_role bullets per role, 2..max_projects projects
-  - skills are bank skills with level != familiar
+  - skills: candidates only (bank skills not at familiar, or skills a bullet names verbatim; see
+    skills.py), renames only of the same skill, every original category kept, JD matches first
   - an LLM judge (separate call): meaning_preserved 1-5 per rewritten bullet (pass = 5 for all),
-    relevance to the JD 1-5 (pass >= 3)
+    relevance to the JD 1-5 (pass >= 3), and same_skill 5 for every skill rename
   - gaps (JD keywords the bank doesn't cover) are computed by code, reported, never added
 """
 import json
@@ -24,7 +25,8 @@ from dataclasses import dataclass, field
 from ..style.lint import Violation
 from ..writer.llm import LLMConfigError, LLMTransientError, RetryingLLM
 from . import bank as B
-from .textmatch import alnum, norm
+from . import skills as SK
+from .textmatch import alnum, has_term, norm
 
 LENGTH_FACTOR = 1.15
 
@@ -37,7 +39,10 @@ TAILOR_SCHEMA = {
             "section_id": {"type": "string"}, "bank_id": {"type": "string"}, "text": {"type": "string"}},
             "required": ["section_id", "bank_id", "text"]}},
         "projects": {"type": "array", "items": {"type": "string"}},
-        "skills": {"type": "array", "items": {"type": "string"}},
+        "skills": {"type": "array", "items": {"type": "object", "properties": {
+            "category": {"type": "string"}, "name": {"type": "string"},
+            "source": {"type": "string", "enum": ["bank", "evidence"]},
+            "renamed_from": {"type": "string"}}, "required": ["category", "name", "source"]}},
         "jd_keywords": {"type": "array", "items": {"type": "string"}},
         "gaps": {"type": "array", "items": {"type": "string"}},
     },
@@ -58,7 +63,17 @@ write new content.
   Bank text marks the original resume's formatting: **bold** and [link text](url). Keep that markup on
   the words you keep; never bold a phrase that isn't bold in the bank and never add a link.
 - projects: {min_projects} to {max_projects} project ids, most relevant first.
-- skills: names copied exactly from SELECTABLE SKILLS, most relevant first. Never a skill outside that list.
+- skills: the TECHNICAL SKILLS section, rebuilt for this job from CANDIDATE SKILLS only. Use the SAME
+  category labels as the original ({categories}); every category keeps at least one skill. For each skill
+  give category, name and source (bank | evidence, as listed).
+    * ADD evidence skills the job asks for or that fit it; REMOVE the ones least relevant to the job;
+      put skills the job names first in each category.
+    * each category must still fit on ONE line: keep it no longer than the original line's characters.
+    * RENAME only to fix spelling, casing or the standard name of the SAME skill, and then give
+      renamed_from = the candidate's name exactly (VLLM -> vLLM, PeFT -> PEFT, Node,js -> Node.js;
+      "LLM Fine-Tuning" -> "Fine-tuning (QLoRA, PEFT)" only because QLoRA and PeFT are candidates).
+      Never broaden or change the claim ("Reinforcement Learning" -> "Robotics" is wrong).
+    * NEVER a skill that is not a candidate, even if the job wants it: that is a gap.
 - jd_keywords: the job's key skills/technologies, copied from the JOB text.
 - gaps: jd_keywords Aryan does not have in the bank. Report them; never add them anywhere."""
 
@@ -70,10 +85,15 @@ JUDGE_SCHEMA = {
             "meaning_preserved": {"type": "object", "properties": {
                 "score": {"type": "integer"}, "reason": {"type": "string"}}, "required": ["score", "reason"]}},
             "required": ["bank_id", "meaning_preserved"]}},
+        "renames": {"type": "array", "items": {"type": "object", "properties": {
+            "from": {"type": "string"}, "to": {"type": "string"},
+            "same_skill": {"type": "object", "properties": {
+                "score": {"type": "integer"}, "reason": {"type": "string"}}, "required": ["score", "reason"]}},
+            "required": ["from", "to", "same_skill"]}},
         "relevance": {"type": "object", "properties": {"score": {"type": "integer"}, "reason": {"type": "string"}},
                       "required": ["score", "reason"]},
     },
-    "required": ["bullets", "relevance"],
+    "required": ["bullets", "renames", "relevance"],
 }
 
 JUDGE_SYSTEM = """You check a tailored resume against the original bullets it was selected from. Be strict.
@@ -81,6 +101,10 @@ JUDGE_SYSTEM = """You check a tailored resume against the original bullets it wa
   claims (same work, same scope, same results, same tools) and only reorders or trims wording. Any added
   claim, inflated scope ("led" for "built", "production" when the original doesn't say it), changed result,
   or added tool -> 3 or lower.
+- For EACH skill rename, same_skill 1-5: 5 only if the new name is the same skill spelled, cased or
+  named in its standard form (VLLM -> vLLM), or names tools that are part of it ("LLM Fine-Tuning" ->
+  "Fine-tuning (QLoRA, PEFT)"). A broader, narrower or different skill ("Reinforcement Learning" ->
+  "Robotics") -> 2 or lower.
 - relevance 1-5: how well the selected bullets, projects and skills match the JOB (5 = the strongest
   honest selection from this bank; judge the selection, not whether Aryan is a perfect fit)."""
 
@@ -101,9 +125,7 @@ TECH_TERMS = {
 WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9+#./&-]*[A-Za-z0-9+#]|[A-Za-z0-9]")
 
 
-def _has(text, term):
-    """Whole-word, case-insensitive phrase match (works for "C++", "Node.js", "Vertex AI")."""
-    return re.search(r"(?<![A-Za-z0-9])" + re.escape(term.lower()) + r"(?![A-Za-z0-9+#])", text.lower()) is not None
+_has = has_term
 
 
 def _named(word, first):
@@ -172,8 +194,14 @@ def normalize(out):
     for b in out.get("bullets") or []:
         sel["bullets"].setdefault(str(b.get("section_id")), []).append(
             {"bank_id": str(b.get("bank_id")), "text": " ".join(str(b.get("text", "")).split())})
-    for k in ("projects", "skills", "jd_keywords", "gaps"):
+    for k in ("projects", "jd_keywords", "gaps"):
         sel[k] = [str(x) for x in out.get(k) or []]
+    for x in out.get("skills") or []:
+        if isinstance(x, dict):
+            sel["skills"].append({k: x.get(k) for k in ("category", "name", "source", "renamed_from")
+                                  if x.get(k) not in (None, "")})
+        else:                              # a bare name (older wire format): resolved like any name
+            sel["skills"].append({"name": str(x)})
     return sel
 
 
@@ -189,7 +217,7 @@ def coverage(bank, keywords):
         if not k.strip():
             continue
         hit = [s for s in skills.values() if alnum(s["name"]) == alnum(k) or _has(s["name"], k)]
-        if hit and all(s["level"] == "familiar" for s in hit) and not any(_has(t, k) for t in texts):
+        if hit and all(s["level"] == "familiar" for s in hit):   # never listed, even if a bullet names it
             familiar.append(k)
         elif not hit and not any(_has(t, k) for t in texts):
             missing.append(k)
@@ -200,8 +228,9 @@ def vocab_for(bank, missing):
     return TECH_TERMS | {str(s["name"]).lower() for s in bank.get("skills") or []} | {m.lower() for m in missing}
 
 
-def selection_checks(cfg, bank, sel, source_text):
-    """Deterministic critic. Returns (violations, gaps) where gaps = {"missing", "familiar_only"}."""
+def selection_checks(cfg, bank, sel, source_text, cands=None):
+    """Deterministic critic. Returns (violations, gaps) where gaps = {"missing", "familiar_only"}.
+    cands: skills.candidates(bank, evidence); default = bank skills only."""
     rc = cfg["resume"]
     max_b, max_p = rc["max_bullets_per_role"], rc["max_projects"]
     out = []
@@ -256,22 +285,18 @@ def selection_checks(cfg, bank, sel, source_text):
     for eid in exps:
         if not sel["bullets"].get(eid):
             out.append(Violation("role_without_bullets", f"{eid}: choose 1 to {max_b} bullets"))
-    skills = B.skill_index(bank)
     if not sel["skills"]:
-        out.append(Violation("no_skills", "choose skills from SELECTABLE SKILLS"))
-    for name in sel["skills"]:
-        s = skills.get(name.lower())
-        if s is None:
-            out.append(Violation("skill_not_in_bank", f"{name!r} is not a bank skill"
-                                 + (" (it's a gap: report it, never add it)" if name in missing else "")))
-        elif s["level"] == "familiar":
-            out.append(Violation("familiar_skill", f"{name!r} is only 'familiar'; it is never listed"))
+        out.append(Violation("no_skills", "rebuild the skills section from CANDIDATE SKILLS"))
+    else:
+        cands = SK.candidates(bank) if cands is None else cands
+        out += SK.resolve(bank, cands, sel["skills"], job_text=source_text, missing=missing, vocab=vocab)[0]
     return out, gaps
 
 
-def complete(bank, sel, cfg):
+def complete(bank, sel, cfg, cands=None, source_text=""):
     """Fill what the LLM may omit: an unchosen title -> the official one; a chosen project with no
-    bullets -> its bank bullets verbatim (up to max_bullets_per_role)."""
+    bullets -> its bank bullets verbatim (up to max_bullets_per_role). Skills become the checked
+    section {category: [{name, source, renamed_from?, evidence?}]}, JD-matching skills first."""
     sel = json.loads(json.dumps(sel))
     for e in bank["experience"]:
         sel["title_choice"].setdefault(e["id"], e["official_title"])
@@ -280,8 +305,10 @@ def complete(bank, sel, cfg):
         if pid in projs and not sel["bullets"].get(pid):
             sel["bullets"][pid] = [{"bank_id": b["id"], "text": b["text"]}
                                    for b in projs[pid]["bullets"][:cfg["resume"]["max_bullets_per_role"]]]
-    sel["skills"] = [B.skill_index(bank)[s.lower()]["name"] for s in sel["skills"]
-                     if s.lower() in B.skill_index(bank)]
+    if isinstance(sel["skills"], list):
+        cands = SK.candidates(bank) if cands is None else cands
+        sel["skills"] = SK.resolve(bank, cands, sel["skills"], job_text=source_text,
+                                   vocab=vocab_for(bank, []))[1]
     return sel
 
 
@@ -295,16 +322,22 @@ def rewritten(bank, sel):
 
 def judge_check(judge, bank, sel, source_text):
     changed = rewritten(bank, sel)
+    ren = SK.renames(sel["skills"]) if isinstance(sel["skills"], dict) else []
     chosen = [f"- [{it['bank_id']}] {B.plain(it['text'])}" for items in sel["bullets"].values() for it in items]
     user = ("JOB:\n" + source_text + "\n\nSELECTED BULLETS:\n" + "\n".join(chosen)
-            + "\n\nPROJECTS: " + ", ".join(sel["projects"]) + "\nSKILLS: " + ", ".join(sel["skills"])
+            + "\n\nPROJECTS: " + ", ".join(sel["projects"])
+            + "\nSKILLS:\n" + "\n".join(f"  {c}: {', '.join(ns)}" for c, ns in SK.lines(bank, sel["skills"]).items())
             + "\n\nREWRITTEN BULLETS (original -> rewrite):\n"
-            + ("\n".join(f"[{bid}]\n  original: {o}\n  rewrite:  {r}" for bid, o, r in changed) or "(none)"))
+            + ("\n".join(f"[{bid}]\n  original: {o}\n  rewrite:  {r}" for bid, o, r in changed) or "(none)")
+            + "\n\nSKILL RENAMES (from -> to):\n"
+            + ("\n".join(f"  {a} -> {b}" for a, b in ren) or "(none)"))
     try:
         r = judge.complete_json(JUDGE_SYSTEM, user, JUDGE_SCHEMA)
         relevance = int(r["relevance"]["score"])
         scores = {str(b["bank_id"]): (int(b["meaning_preserved"]["score"]), b["meaning_preserved"].get("reason", ""))
                   for b in r.get("bullets") or []}
+        rscores = {(SK._canon(x.get("from", "")), SK._canon(x.get("to", ""))):
+                   (int(x["same_skill"]["score"]), x["same_skill"].get("reason", "")) for x in r.get("renames") or []}
     except (LLMConfigError, LLMTransientError):
         raise
     except Exception as e:
@@ -315,6 +348,12 @@ def judge_check(judge, bank, sel, source_text):
             out.append(Violation("judge_missing_bullet", f"{bid}: rewritten but not scored"))
         elif scores[bid][0] < 5:
             out.append(Violation("meaning_changed", f"{bid}: {scores[bid][0]}/5: {scores[bid][1]}"))
+    for a, b in ren:
+        got = rscores.get((SK._canon(a), SK._canon(b)))
+        if got is None:
+            out.append(Violation("judge_missing_rename", f"{a!r} -> {b!r}: not scored"))
+        elif got[0] < 5:
+            out.append(Violation("rename_meaning_changed", f"{a!r} -> {b!r}: {got[0]}/5: {got[1]}"))
     if relevance < 3:
         out.append(Violation("low_relevance", f"{relevance}/5: {r['relevance'].get('reason', '')}"))
     return r, out
@@ -383,7 +422,6 @@ def bank_block(bank):
     for p in bank["projects"]:
         lines.append(f"[{p['id']}] {p['name']}")
         lines += [f"  [{b['id']}] {b['text']}" for b in p["bullets"]]
-    lines.append("SELECTABLE SKILLS: " + ", ".join(s["name"] for s in bank["skills"] if s["level"] != "familiar"))
     return "\n".join(lines)
 
 
@@ -396,12 +434,15 @@ def source_text(lead, jd_text):
     return "\n\n".join(parts)
 
 
-def tailor_prompt(cfg, bank, lead, src, feedback=None):
+def tailor_prompt(cfg, bank, lead, src, feedback=None, cands=None):
     rc = cfg["resume"]
+    cands = SK.candidates(bank) if cands is None else cands
     system = TAILOR_SYSTEM.format(max_bullets=rc["max_bullets_per_role"], max_projects=rc["max_projects"],
-                                  min_projects=min(2, len(bank["projects"])))
+                                  min_projects=min(2, len(bank["projects"])),
+                                  categories=" / ".join(SK.categories(bank)))
     user = (f"COMPANY: {lead['company']}\nRECIPIENT TITLE: {lead['title'] or 'unknown'}\n\n"
-            f"JOB:\n{src}\n\nBULLET BANK:\n{bank_block(bank)}")
+            f"JOB:\n{src}\n\nBULLET BANK:\n{bank_block(bank)}\n\n"
+            f"CANDIDATE SKILLS (by original category; nothing else may be listed):\n{SK.candidates_block(bank, cands)}")
     if feedback:
         prev, problems = feedback
         user += ("\n\nYOUR PREVIOUS SELECTION FAILED REVIEW. Previous output:\n" + json.dumps(prev, ensure_ascii=False)
@@ -409,7 +450,7 @@ def tailor_prompt(cfg, bank, lead, src, feedback=None):
     return system, user
 
 
-def tailor_lead(cfg, bank, lead, src, writer, judge=None, *, sleep=None):
+def tailor_lead(cfg, bank, lead, src, writer, judge=None, *, sleep=None, cands=None):
     """Select -> critique -> rewrite, up to llm.max_rewrites rewrites. Content failures are fed back;
     an LLMConfigError raises TailorAborted at once; a persistent transient error ends with status
     'error'. Nothing is stored here (see versions.store)."""
@@ -419,7 +460,7 @@ def tailor_lead(cfg, bank, lead, src, writer, judge=None, *, sleep=None):
     writer = RetryingLLM(writer, sleep=sleep)
     attempts, feedback = [], None
     for n in range(1, 2 + cfg["llm"]["max_rewrites"]):
-        system, user = tailor_prompt(cfg, bank, lead, src, feedback)
+        system, user = tailor_prompt(cfg, bank, lead, src, feedback, cands)
         fatal = transient = None
         try:
             out = writer.complete_json(system, user, TAILOR_SCHEMA)
@@ -432,8 +473,8 @@ def tailor_lead(cfg, bank, lead, src, writer, judge=None, *, sleep=None):
             a = Attempt(n, "rejected", verdict=Verdict([Violation("writer_failed", f"{type(e).__name__}: {e}")]))
         else:
             v = Verdict()
-            v.selection, gaps = selection_checks(cfg, bank, sel, src)
-            full = complete(bank, sel, cfg)
+            v.selection, gaps = selection_checks(cfg, bank, sel, src, cands)
+            full = complete(bank, sel, cfg, cands, src)
             full["gaps"] = gaps["missing"]
             try:
                 v.judge, v.judge_violations = judge_check(judge, bank, full, src)

@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 from . import bank as B
+from . import skills as SK
 from .textmatch import norm
 
 HEADINGS = {"education": "EDUCATION", "experience": "EXPERIENCE", "projects": "PROJECTS",
@@ -37,14 +38,7 @@ def document(bank, sel):
     """The data the template renders: everything comes from the bank or the (checked) selection."""
     h = bank["header"]
     projs = {p["id"]: p for p in bank["projects"]}
-    by_cat, order = {}, []
-    cats = {s["name"]: s.get("category") or "Skills" for s in bank["skills"]}
-    for name in sel["skills"]:
-        c = cats.get(name, "Skills")
-        if c not in by_cat:
-            by_cat[c] = []
-            order.append(c)
-        by_cat[c].append(name)
+    by_cat = SK.lines(bank, sel["skills"])
     return {
         "headings": {k: v for k, v in HEADINGS.items()},
         "header": {"name": h["name"],
@@ -60,7 +54,7 @@ def document(bank, sel):
                       "link_label": _link_label(projs[pid].get("link")),
                       "bullets": [B.plain(it["text"]) for it in sel["bullets"].get(pid, [])]}
                      for pid in sel["projects"] if pid in projs],
-        "skills": [{"category": c, "names": by_cat[c]} for c in order],
+        "skills": [{"category": c, "names": ns} for c, ns in by_cat.items() if ns],
         "achievements": [B.plain(a["text"]) for a in bank.get("achievements") or []],
     }
 

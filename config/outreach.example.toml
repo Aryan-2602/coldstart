@@ -68,6 +68,7 @@ tailor = false                  # true: send-new attaches the lead's latest pass
 max_bullets_per_role = 3
 max_projects = 3
 bank_path = "resume/bank.yaml"  # from `coldstart resume extract`; review it, then set reviewed: true
+skills_evidence_path = "resume/skills_evidence.yaml"  # written by `coldstart resume check`: skills named in your bullets
 out_dir = "resume/out"          # tailored PDFs: <company-slug>_<YYYY-MM-DD>.pdf
 renderer = "gdocs"              # "gdocs": edit a copy of your resume's Google Doc (identical format)
                                 # "typst": local approximation, no Google access

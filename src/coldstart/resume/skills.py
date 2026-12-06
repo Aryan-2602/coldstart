@@ -1,0 +1,389 @@
+"""The skills section, tailored per company from evidence only: skills may be added, removed,
+reordered or renamed, never invented.
+
+Candidates (`candidates`):
+  - bank.skills with level != familiar                                  (source: bank)
+  - skills EVIDENCED in bank bullets: tool / library / platform / method names that appear VERBATIM in
+    at least one cited bullet (Pinecone, MLflow, QLoRA, CUDA, PPO, ...)   (source: evidence)
+    Built by an LLM pass at `coldstart resume check` time, verified by code, and cached in
+    resume/skills_evidence.yaml so Aryan can see (and prune) it.
+  - never: a bank skill at level familiar (even if a bullet names it), or anything only in the JD /
+    company_context (those are gaps).
+
+The tailor LLM returns, per ORIGINAL category label, [{name, source, renamed_from?}]. `resolve` checks
+it against the candidates:
+  - every name is a candidate, or a rename of one (renamed_from)
+  - a rename only fixes spelling / casing / standard naming of the same skill: it shares a word with
+    the original, or is its acronym, or differs only in punctuation/case; any tool it adds in
+    parentheses must itself be a candidate ("LLM Fine-Tuning" -> "Fine-tuning (QLoRA, PEFT)"); the
+    judge must also score it 5 ("Reinforcement Learning" -> "Robotics" fails)
+  - each original category keeps >= 1 skill; within a category, skills the job names come first
+    (enforced by code: a stable reorder, never a rejection)
+Removing a skill is always fine.
+"""
+import copy
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from ..style.lint import Violation
+from . import bank as B
+from .textmatch import alnum, has_term, tokens, verbatim
+
+EVIDENCE_HEADER = """# Skills evidenced by your bullets (written by `coldstart resume check`; safe to edit or prune).
+# Each skill's name appears verbatim in every bullet listed under it. Tailoring may ADD a skill from
+# here to the skills section (status: candidate). Skills already in bank.yaml are listed for their
+# evidence; a bank skill at level familiar is never added, even if a bullet names it.
+# Re-run `coldstart resume check --force` after editing bank.yaml bullets.
+"""
+
+EVIDENCE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "skills": {"type": "array", "items": {"type": "object", "properties": {
+            "name": {"type": "string"}, "category": {"type": "string"},
+            "bullet_ids": {"type": "array", "items": {"type": "string"}}},
+            "required": ["name", "category", "bullet_ids"]}},
+    },
+    "required": ["skills"],
+}
+
+EVIDENCE_SYSTEM = """You list the technical skills Aryan's resume bullets NAME. You never infer.
+- A skill is a tool, library, framework, platform, cloud service, model technique or method that is
+  NAMED in a bullet: e.g. Pinecone, Cohere, MLflow, SHAP, QLoRA, Dialogflow, Vertex AI, CUDA, PPO, SAC,
+  OCR, RAG, FastAPI, AWS. Not soft skills, not results, not generic words ("pipelines", "models",
+  "accuracy", "latency"), not company or product names Aryan worked for, not model checkpoints.
+- name: copied EXACTLY as written in the bullet (same spelling and case). If the bullet writes
+  "Vertex AI", the name is "Vertex AI"; if it writes "(PPO, SAC" list PPO and SAC separately.
+  Use the skill's own name without a vendor or wrapper word when that shorter name is in the text too:
+  "NVIDIA CUDA" -> "CUDA", "HuggingFace Transformers" -> "Transformers".
+- bullet_ids: every bullet id whose text contains that exact name.
+- category: exactly one of the CATEGORIES given (no other label), the one that fits best: tools,
+  platforms and cloud services go wherever the original skills list puts similar ones.
+List every such skill, including ones already in the skills list."""
+
+RENAME_STOP = {"and", "of", "the", "for", "with", "in", "on", "a", "to"}
+
+
+def _canon(s):
+    a = alnum(s)
+    return a[:-1] if len(a) > 3 and a.endswith("s") else a
+
+
+def same_skill(a, b):
+    """Same skill name up to case, punctuation, spacing and a plural s ("Vector Databases")."""
+    return bool(alnum(a)) and _canon(a) == _canon(b)
+
+
+def categories(bank):
+    """The original resume's category labels, in order."""
+    return list(dict.fromkeys(s.get("category") for s in bank.get("skills") or [] if s.get("category")))
+
+
+def familiar(bank):
+    return [s["name"] for s in bank.get("skills") or [] if s.get("level") == "familiar"]
+
+
+def is_familiar(bank, name):
+    return any(same_skill(name, f) for f in familiar(bank))
+
+
+@dataclass
+class Candidate:
+    name: str
+    category: str
+    source: str                                       # bank | evidence
+    bullets: list = field(default_factory=list)       # evidence bullet ids
+
+
+def bullet_texts(bank):
+    """bullet id -> plain text (role and project bullets)."""
+    return {bid: B.plain(b["text"]) for bid, (_, b) in B.bullet_index(bank).items()}
+
+
+def claim_text(markup):
+    """A bullet's plain text without its link labels: "(GitHub)" after a bullet is a link, not a skill."""
+    plain, _, links = B.parse_markup(markup)
+    for s, e, _ in sorted(links, reverse=True):
+        plain = plain[:s] + " " + plain[e:]
+    return plain
+
+
+def claim_texts(bank):
+    return {bid: claim_text(b["text"]) for bid, (_, b) in B.bullet_index(bank).items()}
+
+
+def _forms(name):
+    """"Google Cloud Platform (GCP)" -> [the whole name, "Google Cloud Platform", "GCP"]."""
+    m = re.fullmatch(r"\s*(.+?)\s*\(([^()]+)\)\s*", name or "")
+    return [name] + ([m.group(1), m.group(2)] if m else [])
+
+
+def bank_skill_for(bank, name):
+    return next((s for s in bank.get("skills") or [] for f in _forms(name) if same_skill(s["name"], f)), None)
+
+
+# ---- evidence ---------------------------------------------------------------------------
+
+def validate_evidence(bank, entries):
+    """Keep only entries whose name is verbatim in each kept bullet. Returns (kept, rejected) with
+    kept = [{name, category, bullets, status}], rejected = [(name, reason)]."""
+    texts, cats = claim_texts(bank), categories(bank)
+    kept, rejected = [], []
+    for e in entries:
+        name = " ".join(str(e.get("name") or "").split())
+        ids = [str(i) for i in (e.get("bullets") or e.get("bullet_ids") or [])]
+        if not name:
+            continue
+        good = [i for i in dict.fromkeys(ids) if i in texts and verbatim(texts[i], name)]
+        if not good:
+            good = [i for i, t in texts.items() if verbatim(t, name)] if not ids else []
+        if not good:
+            rejected.append((name, "not verbatim in any cited bullet"))
+            continue
+        cat = e.get("category")
+        if cat not in cats:
+            cat = next((c for c in cats if alnum(c) == alnum(str(cat or ""))), None)
+        if cat is None:
+            rejected.append((name, f"category {e.get('category')!r} is not one of {cats}"))
+            continue
+        dup = next((k for k in kept if same_skill(k["name"], name)), None)
+        if dup:
+            dup["bullets"] += [i for i in good if i not in dup["bullets"]]
+            continue
+        bank_hit = bank_skill_for(bank, name)
+        status = ("excluded: familiar" if bank_hit and bank_hit.get("level") == "familiar"
+                  else "in bank" if bank_hit else "candidate")
+        kept.append({"name": name, "category": bank_hit.get("category", cat) if bank_hit else cat,
+                     "bullets": good, "status": status})
+    return kept, rejected
+
+
+def build_evidence(bank, llm):
+    """LLM pass -> validated entries (kept, rejected)."""
+    texts = bullet_texts(bank)
+    user = ("CATEGORIES: " + " | ".join(categories(bank))
+            + "\nSKILLS LIST (already on the resume, by category):\n"
+            + "\n".join(f"  {c}: {', '.join(ns)}" for c, ns in original_lines(bank).items())
+            + "\n\nBULLETS:\n" + "\n".join(f"[{i}] {t}" for i, t in texts.items()))
+    schema = copy.deepcopy(EVIDENCE_SCHEMA)
+    schema["properties"]["skills"]["items"]["properties"]["category"]["enum"] = categories(bank)
+    out = llm.complete_json(EVIDENCE_SYSTEM, user, schema)
+    return validate_evidence(bank, out.get("skills") or [])
+
+
+def save_evidence(path, entries, bank_sha256):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"bank_sha256": bank_sha256, "generated_at": datetime.now().isoformat(timespec="seconds"),
+            "skills": [{"name": e["name"], "category": e["category"], "status": e["status"],
+                        "bullets": e["bullets"]} for e in entries]}
+    path.write_text(EVIDENCE_HEADER + B._yaml().safe_dump(data, sort_keys=False, allow_unicode=True, width=1000))
+
+
+def load_evidence(path, bank, bank_sha256=None):
+    """(entries, notes). Missing file -> ([], [note]). Entries are re-validated against the current
+    bank, so a stale or hand-edited file can never add a skill a bullet doesn't name."""
+    path = Path(path)
+    if not path.exists():
+        return [], [f"no {path}: run `coldstart resume check` to find skills your bullets name "
+                    "(until then the skills section can only reorder/remove/rename bank skills)"]
+    try:
+        data = B._yaml().safe_load(path.read_text()) or {}
+    except Exception as e:
+        return [], [f"{path}: {e}; ignoring it"]
+    notes = []
+    if bank_sha256 and data.get("bank_sha256") != bank_sha256:
+        notes.append(f"{path} was built from an older bank.yaml; re-run `coldstart resume check --force`")
+    kept, rejected = validate_evidence(bank, data.get("skills") or [])
+    notes += [f"{path}: ignoring {n!r}: {why}" for n, why in rejected]
+    return kept, notes
+
+
+def is_stale(path, bank_sha256):
+    path = Path(path)
+    if not path.exists():
+        return True
+    try:
+        return (B._yaml().safe_load(path.read_text()) or {}).get("bank_sha256") != bank_sha256
+    except Exception:
+        return True
+
+
+# ---- candidates ---------------------------------------------------------------------------
+
+def candidates(bank, evidence=()):
+    """Bank skills (not familiar) then evidenced skills (not in the bank at all)."""
+    out = [Candidate(s["name"], s.get("category"), "bank") for s in bank.get("skills") or []
+           if s.get("level") != "familiar"]
+    for e in evidence:
+        b = bank_skill_for(bank, e["name"])
+        if b is not None and b.get("level") == "familiar":
+            continue
+        hit = next((c for c in out if any(same_skill(c.name, f) for f in _forms(e["name"]))), None)
+        if hit:
+            hit.bullets += [i for i in e["bullets"] if i not in hit.bullets]
+        elif b is None:
+            out.append(Candidate(e["name"], e["category"], "evidence", list(e["bullets"])))
+    return out
+
+
+def find(cands, name):
+    return next((c for c in cands if same_skill(c.name, name or "")), None)
+
+
+def candidates_block(bank, cands):
+    """The tailor prompt's view: per original category, the original line's length budget and its
+    candidates (bank skills, then evidenced ones with the bullets that name them)."""
+    lines = []
+    orig = original_lines(bank)
+    for cat in categories(bank):
+        lines.append(f"{cat}: (original line, which must still fit on ONE line: {len(', '.join(orig[cat]))} "
+                     f"characters) {', '.join(orig[cat])}")
+        for c in cands:
+            if c.category != cat:
+                continue
+            ev = f"  evidence: {', '.join(c.bullets)}" if c.bullets else ""
+            lines.append(f"  - {c.name}  [source: {c.source}]{ev}")
+    return "\n".join(lines)
+
+
+def original_lines(bank):
+    """category -> names as on the original resume (familiar ones included: they are on it)."""
+    out = {c: [] for c in categories(bank)}
+    for s in bank.get("skills") or []:
+        if s.get("category") in out:
+            out[s["category"]].append(s["name"])
+    return out
+
+
+# ---- the tailored section -------------------------------------------------------------------
+
+def _rename_ok(old, new):
+    """A rename keeps the skill recognisably the same: same name up to case/punctuation, a shared
+    word, or the acronym of the original."""
+    if same_skill(old, new):
+        return True
+    ow = {w for w in tokens(old) if w not in RENAME_STOP}
+    nw = {w for w in tokens(new) if w not in RENAME_STOP}
+    if ow & nw:
+        return True
+    initials = "".join(w[0] for w in tokens(old) if w not in RENAME_STOP)
+    return len(initials) > 1 and alnum(new) == initials
+
+
+def _added_tools(old, new, vocab):
+    from .tailor import new_terms
+    return [t for t in new_terms(old, new, vocab) if alnum(t)]
+
+
+def resolve(bank, cands, items, *, job_text="", missing=(), vocab=()):
+    """Check the LLM's skills items [{category, name, source?, renamed_from?}] against the candidates.
+
+    Returns (violations, section) where section = {category: [{name, source, renamed_from?, evidence?}]}
+    holds only the valid items, every original category in order, JD-matching skills first."""
+    out = []
+    cats = categories(bank)
+    section = {c: [] for c in cats}
+    used = set()
+    for it in items:
+        name = " ".join(str(it.get("name") or "").split())
+        rf = " ".join(str(it.get("renamed_from") or "").split()) or None
+        if not name:
+            continue
+        base = find(cands, rf) if rf else find(cands, name)
+        if base is None:
+            what = rf or name
+            if is_familiar(bank, what):
+                out.append(Violation("familiar_skill", f"{what!r} is only 'familiar'; it is never listed"))
+            elif rf:
+                out.append(Violation("rename_of_non_candidate", f"{rf!r} -> {name!r}: {rf!r} is not a candidate skill"))
+            else:
+                gap = any(same_skill(name, m) or has_term(name, m) for m in missing)
+                out.append(Violation("skill_not_evidenced", f"{name!r} is not a bank skill and no bullet names it"
+                                     + (" (it's a gap: report it, never add it)" if gap else "")))
+            continue
+        cat = it.get("category") or base.category
+        if cat not in cats:
+            out.append(Violation("unknown_skill_category", f"{name!r}: {cat!r} is not one of {cats}"))
+            continue
+        renamed = name != base.name
+        if renamed:
+            if is_familiar(bank, name):
+                out.append(Violation("familiar_skill", f"{base.name!r} -> {name!r}: {name!r} is only 'familiar'"))
+                continue
+            if not _rename_ok(base.name, name):
+                out.append(Violation("rename_changes_skill", f"{base.name!r} -> {name!r}: a rename may only fix "
+                                     "spelling, casing or standard naming of the same skill"))
+                continue
+            extra = [t for t in _added_tools(base.name, name, vocab) if find(cands, t) is None]
+            if extra:
+                out.append(Violation("rename_adds_skill", f"{base.name!r} -> {name!r} adds {extra}, "
+                                     "which no bullet or bank skill supports"))
+                continue
+        if base.name in used:
+            out.append(Violation("duplicate_skill", f"{base.name!r} is listed twice"))
+            continue
+        used.add(base.name)
+        entry = {"name": name, "source": base.source}
+        if renamed:
+            entry["renamed_from"] = base.name
+        if base.source == "evidence":
+            entry["evidence"] = list(base.bullets)
+        section[cat].append(entry)
+    for cat in cats:
+        if not section[cat]:
+            out.append(Violation("empty_skill_category", f"{cat}: keep at least one skill on this line"))
+        section[cat] = order_by_job(section[cat], job_text)
+    return out, section
+
+
+def jd_match(entry, job_text):
+    return any(has_term(job_text, n) for n in (entry["name"], entry.get("renamed_from")) if n)
+
+
+def order_by_job(entries, job_text):
+    """Stable: skills the job names first, the rest after, each group in the LLM's order."""
+    return [e for e in entries if jd_match(e, job_text)] + [e for e in entries if not jd_match(e, job_text)]
+
+
+def renames(section):
+    return [(e["renamed_from"], e["name"]) for es in section.values() for e in es if e.get("renamed_from")]
+
+
+def lines(bank, skills):
+    """{category: [display names]} from a tailored section (dict), or a legacy flat list of bank names."""
+    if isinstance(skills, dict):
+        return {c: [e["name"] if isinstance(e, dict) else str(e) for e in es] for c, es in skills.items()}
+    cats = {s["name"].lower(): s.get("category") or "Skills" for s in bank.get("skills") or []}
+    out = {}
+    for x in skills or []:
+        name = x["name"] if isinstance(x, dict) else str(x)
+        cat = (x.get("category") if isinstance(x, dict) else None) or cats.get(name.lower(), "Skills")
+        out.setdefault(cat, []).append(name)
+    return out
+
+
+def names(bank, skills):
+    return [n for ns in lines(bank, skills).values() for n in ns]
+
+
+def diff(bank, section, evidence=()):
+    """Per category vs. the original line: kept, added [(name, bullet ids)], removed, renamed [(from, to)]."""
+    orig = original_lines(bank)
+    sec = section if isinstance(section, dict) else {c: [{"name": n} for n in ns]
+                                                     for c, ns in lines(bank, section).items()}
+    out = {}
+    for cat in list(dict.fromkeys(list(orig) + list(sec))):
+        es = sec.get(cat, [])
+        bases = [e.get("renamed_from") or e["name"] for e in es]
+        out[cat] = {
+            "line": [e["name"] for e in es],
+            "added": [(e["name"], e.get("evidence") or []) for e in es
+                      if e.get("source") == "evidence" or not any(same_skill(b, o) for o in orig.get(cat, [])
+                                                                    for b in [e.get("renamed_from") or e["name"]])],
+            "removed": [o for o in orig.get(cat, []) if not any(same_skill(o, b) for b in bases)],
+            "renamed": [(e["renamed_from"], e["name"]) for e in es if e.get("renamed_from")],
+        }
+    return out

@@ -15,6 +15,7 @@ from coldstart import cli, config
 from coldstart.resume import bank as B
 from coldstart.resume import extract as X
 from coldstart.resume import render as R
+from coldstart.resume import skills as SK
 from coldstart.resume import suggest as G
 from coldstart.resume import tailor as T
 from coldstart.resume import versions as V
@@ -82,7 +83,7 @@ def good_output(**over):
                        {"section_id": "convexia", "bank_id": "convexia-b1", "text": CICD},
                        {"section_id": "inferno", "bank_id": "inferno-b1", "text": INFERNO}],
            "projects": ["inferno", "edumate"],
-           "skills": ["Python", "vLLM", "PyTorch"],
+           "skills": ["Python", "vLLM", "PyTorch", "Docker"],
            "jd_keywords": ["Python", "Go", "Kubernetes", "retrieval", "latency"],
            "gaps": ["Kubernetes"]}
     out.update(over)
@@ -274,12 +275,13 @@ def test_bullet_must_exist_and_belong_to_its_section(rcfg):
 
 
 def test_familiar_skill_is_never_selected_and_missing_keywords_are_gaps(rcfg):
-    out = good_output(skills=["Python", "Go", "Kubernetes"])
+    out = good_output(skills=["Python", "Go", "Kubernetes", "vLLM", "Docker"])
     v, gaps = checks(rcfg, out)
-    assert [x.rule for x in v] == ["familiar_skill", "skill_not_in_bank"]
+    assert [x.rule for x in v] == ["familiar_skill", "skill_not_evidenced"]
     assert "Kubernetes" in gaps["missing"] and "never add it" in str(v[1])
-    sel = T.complete(make_bank(), T.normalize(good_output()), rcfg)
-    assert "Go" not in sel["skills"] and "Kubernetes" not in sel["skills"]
+    sel = T.complete(make_bank(), T.normalize(out), rcfg)
+    names = SK.names(make_bank(), sel["skills"])
+    assert "Python" in names and "Go" not in names and "Kubernetes" not in names
 
 
 def test_keywords_not_in_the_job_text_are_ignored(rcfg):
@@ -419,7 +421,7 @@ def test_cli_tailor_renders_stores_and_show_explains(rcfg, conn, typst, tmp_path
     shown = capsys.readouterr().out
     assert "AGIE AI: ML Engineer   (official: AI Engineer)" in shown
     assert f"~ {LATENCY}" in shown and f"- {RL}" in shown and "[Clausewise] - project left out" in shown
-    assert "Left out: Go, Docker" in shown
+    assert "  Languages: Python\n    - Go\n" in shown and "  Generative AI: Docker\n" in shown
 
 
 # ---- attachments ------------------------------------------------------------

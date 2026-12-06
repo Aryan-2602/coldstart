@@ -49,3 +49,15 @@ def similarity(needle, hay):
 
 def fuzzy_in(needle, hay, threshold=0.9):
     return similarity(needle, hay) >= threshold
+
+
+def has_term(text, term):
+    """Whole-word, case-insensitive phrase match (works for "C++", "Node.js", "Vertex AI")."""
+    return re.search(r"(?<![A-Za-z0-9])" + re.escape(term.lower()) + r"(?![A-Za-z0-9+#])",
+                     (text or "").lower()) is not None
+
+
+def verbatim(text, term):
+    """`term` appears in `text` exactly (same case), as whole words."""
+    return bool(term) and re.search(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])",
+                                    text or "") is not None

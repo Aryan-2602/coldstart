@@ -479,6 +479,35 @@ def _resume_check(a, conn, cfg, rc):
     print(f"{rc['bank_path']}: valid; reviewed: {str(bank['reviewed']).lower()}")
     if not bank["reviewed"]:
         print(B.REVIEW_MSG)
+    return _resume_evidence(a, cfg, rc, bank)
+
+
+def _resume_evidence(a, cfg, rc, bank):
+    """Find (LLM) and verify (code) the skills the bullets name -> skills_evidence.yaml. Runs when the
+    file is missing, was built from another bank.yaml, or with --force."""
+    from .resume import bank as B, skills as SK
+    path, sha = rc["skills_evidence_path"], B.sha256_file(rc["bank_path"])
+    if SK.is_stale(path, sha) or a.force:
+        if (model := _llm_or_exit(cfg)) is None:
+            print(f"(skills evidence not built: {path} needs the LLM)")
+            return 2
+        from .writer.llm import LLMError, RetryingLLM
+        try:
+            kept, rejected = SK.build_evidence(bank, RetryingLLM(model))
+        except LLMError as e:
+            print(f"error: skills evidence: {e}", file=sys.stderr)
+            return 2
+        SK.save_evidence(path, kept, sha)
+        print(f"wrote {path}: {len(kept)} skills named in your bullets")
+        for n, why in rejected:
+            print(f"  dropped {n!r}: {why}")
+    entries, notes = SK.load_evidence(path, bank, sha)
+    for n in notes:
+        print(f"note: {n}")
+    for status in ("candidate", "in bank", "excluded: familiar"):
+        hits = [e for e in entries if e["status"] == status]
+        if hits:
+            print(f"  {status} ({len(hits)}): " + ", ".join(f"{e['name']} [{', '.join(e['bullets'])}]" for e in hits))
     return 0
 
 
@@ -603,6 +632,11 @@ def _resume_tailor(a, conn, cfg, rc):
         return 1
     jd = Path(a.jd).read_text() if a.jd else ""
     src = T.source_text(lead, jd)
+    from .resume import skills as SK
+    evidence, notes = SK.load_evidence(rc["skills_evidence_path"], bank, B.sha256_file(rc["bank_path"]))
+    for n in notes:
+        print(f"note: {n}")
+    cands = SK.candidates(bank, evidence)
     original = Path(cfg["sender"]["resume_path"])
     if rc["renderer"] == "gdocs":
         if not rc["template_doc_id"]:
@@ -617,7 +651,7 @@ def _resume_tailor(a, conn, cfg, rc):
     bank_sha = B.sha256_file(rc["bank_path"])
     print(f"== lead #{lead['id']} {lead['company']}  (job text: {'--jd ' + a.jd if a.jd else 'company_context'})")
     try:
-        result = T.tailor_lead(cfg, bank, lead, src, model)
+        result = T.tailor_lead(cfg, bank, lead, src, model, cands=cands)
     except T.TailorAborted as e:
         for att in e.result.attempts:
             _print_tailor_attempt(att)
@@ -635,13 +669,14 @@ def _resume_tailor(a, conn, cfg, rc):
         print(f"not tailored: {final.status}; sends keep using the base resume")
         return 1
     path = R.out_path(rc["out_dir"], lead["company"], _date.today())
-    gdoc_id, problems = None, []
+    gdoc_id, problems, dropped_skills = None, [], []
     try:
         if rc["renderer"] == "gdocs":
             from .resume import gdocs
             res = gdocs.render(_gdocs_client(cfg), rc, bank, final.selection, company=lead["company"],
                                day=_date.today(), out_path=path, original_pdf=original)
             sel, dropped, gdoc_id, problems = res.selection, res.dropped, res.doc_id, res.problems
+            dropped_skills = res.dropped_skills
         else:
             sel, dropped = R.render(bank, final.selection, path=path, template=rc.get("template"))
             print("note: renderer = typst: APPROXIMATE FORMAT (not your Google Doc)")
@@ -651,6 +686,7 @@ def _resume_tailor(a, conn, cfg, rc):
         print(f"error: render failed: {e}", file=sys.stderr)
         return 1
     critic["dropped_to_fit"] = dropped
+    critic["skills_dropped_to_fit"] = dropped_skills
     critic["renderer"] = rc["renderer"] + ("" if rc["renderer"] == "gdocs" else " (approximate format)")
     if problems:
         critic["fidelity"] = problems
@@ -666,7 +702,8 @@ def _resume_tailor(a, conn, cfg, rc):
     print(f"wrote {path} (version #{vid}, 1 page, "
           + ("format identical to your resume, " if rc["renderer"] == "gdocs" else "")
           + "ATS text check passed"
-          + (f", dropped {len(dropped)} bullet(s) to fit" if dropped else "") + ")"
+          + (f", dropped {len(dropped)} bullet(s) to fit" if dropped else "")
+          + (f", dropped {len(dropped_skills)} skill(s) so every skills line fits" if dropped_skills else "") + ")"
           + (f"\n  Google Doc: https://docs.google.com/document/d/{gdoc_id}/edit" if gdoc_id else ""))
     _print_gaps(final.gaps)
     if not rc["tailor"]:
@@ -695,6 +732,8 @@ def _resume_show(a, conn, cfg, rc):
     print(f"version #{row['id']} lead #{row['lead_id']}: {row['status']}  ({row['created_at']})")
     if row["path"]:
         print(f"file: {row['path']}")
+    if row["gdoc_id"]:
+        print(f"Google Doc: https://docs.google.com/document/d/{row['gdoc_id']}/edit")
     bank = B.load(rc["bank_path"])
     if row["bank_sha256"] != B.sha256_file(rc["bank_path"]):
         print("note: bank.yaml has changed since this version was made")
@@ -722,12 +761,23 @@ def _resume_show(a, conn, cfg, rc):
                 print(f"    = {b['text']}")
             else:
                 print(f"    ~ {b['text']}\n      -> {chosen[b['id']]}")
-    picked = {x.lower() for x in sel["skills"]}
-    print("\nSkills: " + ", ".join(sel["skills"]))
-    left = [s["name"] for s in bank["skills"] if s["name"].lower() not in picked]
-    if left:
-        print("Left out: " + ", ".join(left))
+    from .resume import skills as SK
+    texts = SK.bullet_texts(bank)
+    print("\nSkills vs. the base resume (+ added, - removed, ~ renamed):")
+    for cat, d in SK.diff(bank, sel["skills"]).items():
+        print(f"  {cat}: {', '.join(d['line']) or '(line removed)'}")
+        for name, ids in d["added"]:
+            print(f"    + {name}" + (f"   evidence: {', '.join(ids)}" if ids else "   (bank skill)"))
+            for i in ids:
+                if i in texts:
+                    print(f"        [{i}] {texts[i][:110]}{'...' if len(texts[i]) > 110 else ''}")
+        for a_, b_ in d["renamed"]:
+            print(f"    ~ {a_} -> {b_}")
+        if d["removed"]:
+            print(f"    - {', '.join(d['removed'])}")
     critic = json.loads(row["critic_json"] or "{}")
+    if critic.get("skills_dropped_to_fit"):
+        print("Skills dropped so their line fits: " + ", ".join(f"{n} ({c})" for c, n in critic["skills_dropped_to_fit"]))
     if critic.get("dropped_to_fit"):
         print("Dropped to fit one page: " + ", ".join(b for _, b in critic["dropped_to_fit"]))
     print()
@@ -842,7 +892,8 @@ def build_parser():
     rs = sub.add_parser("resume", help="resume bank and tailoring (component 6)")
     rs.add_argument("action", choices=["extract", "check", "suggest", "tailor", "show", "markup", "render-base"])
     rs.add_argument("arg", nargs="?", help="extract/markup: PDF path; tailor/show: lead id")
-    rs.add_argument("--force", action="store_true", help="extract: overwrite an existing bank.yaml")
+    rs.add_argument("--force", action="store_true",
+                    help="extract: overwrite an existing bank.yaml; check: rebuild skills_evidence.yaml")
     rs.add_argument("--jd", help="tailor: job description file")
     rs.add_argument("--github", help="suggest: GitHub user")
     rs.add_argument("--site", help="suggest: personal site URL")
