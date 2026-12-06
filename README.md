@@ -16,7 +16,7 @@ gate before anything is sent.
 | 3 | **Inbox watcher** — read-only Gmail sync: thread id resolution, bounce (DSN) and reply / auto-reply detection, dry run by default | ✅ v0 |
 | 4 | **Follow-up sender** — one in-thread nudge 7+ days after a cold email (resume attached), fresh-thread check before every send, lint-gated template text, paced sends, daily report, launchd schedule | ✅ v0 |
 | 5 | **First-email writer + critic + sender** — code writes the fixed lines, an LLM writes only a cited middle, a rules → grounding → LLM-judge critic with up to 2 rewrites, Apollo intake, capped and de-duplicated sending | ✅ v0 |
-| 6 | **Resume tailor** — selection and light rephrasing from a reviewed bullet bank (never generation), title/number/term/skill checks plus a meaning judge, 1-page ATS-safe Typst render, the same file attached to the first email and its follow-up | ✅ v0 |
+| 6 | **Resume tailor** — selection and light rephrasing from a reviewed bullet bank (never generation), title/number/term/skill checks plus a meaning judge, rendered by editing a copy of the original Google Doc (identical format, fidelity-checked, 1 page), the same file attached to the first email and its follow-up | ✅ v0 |
 | 7 | **Sourcer + enricher** — HN Who's Hiring, Ashby/Greenhouse/Lever, contact lookup | ⏳ |
 | 8 | **Orchestration** — LangGraph graph with an approval interrupt | ⏳ |
 | 9 | **Dashboard + evals** — reply rate by source, rubric pass rate, resume grounding | ⏳ |
@@ -50,7 +50,10 @@ coldstart outbox --status approved             # list drafts; `outbox show <id>`
 coldstart send-new --dry-run                   # print what would go out
 coldstart run                                  # sync -> follow-ups -> new emails (what the schedule runs)
 coldstart resume extract           # resume PDF -> resume/bank.yaml (review it, then set reviewed: true)
+coldstart resume markup            # add the PDF's **bold** and [links](url) to bank bullets (keeps your edits)
 coldstart resume check             # validate the bank
+coldstart auth personal --scopes resume   # adds Google Docs + Drive to the Gmail token (re-consent once)
+coldstart resume render-base       # copy the resume doc unchanged, export, prove the format is identical
 coldstart resume suggest --github you --site https://you.dev   # proposals -> resume/bank.suggestions.yaml
 coldstart resume tailor 42 --jd jd.txt   # -> resume/out/<company>_<date>.pdf
 coldstart resume show 42           # diff vs. the base resume, titles, gaps
@@ -175,15 +178,38 @@ gap and never added.
    - a separate judge call: meaning preserved 5/5 for every rephrased bullet, relevance to the job ≥ 3
    - gaps are computed by code (keywords that appear in the job text but nowhere in the bank) and reported
    Failures go back for up to two rewrites, with the same API-error handling as the email writer.
-5. **Render.** Typst (`resume/template.typ` if present, else the packaged single-column template: real text,
-   standard headings, no tables or images) → `resume/out/<company>_<date>.pdf`, never overwriting a file.
-   It must be exactly one page; otherwise the lowest-ranked bullet is dropped and it re-renders, up to 5
-   times. Then an ATS check extracts the PDF's text and requires every heading and every bullet in it.
-   Each run is stored in `resume_versions` (path, sha256, bank sha256, selection, critic, gaps).
+5. **Render: through the original Google Doc** (`renderer = "gdocs"`, the default), so the format is
+   *identical* to the resume Aryan already sends. `resume/out/<company>_<date>.pdf` comes from:
+   - `drive.files.copy(template_doc_id)` → "Resume – <Company> – <date>" in the "Coldstart resumes" folder.
+     The template itself is never written: every write goes through a guard that refuses its id.
+   - `documents.get` on the copy, mapped to the bank: roles and projects by their header line, bullets by
+     their text, skills lines by their "<Category>:" label. A doc that doesn't match the bank is refused.
+   - one `documents.batchUpdate`, edits processed from the end of the document backwards so indexes stay
+     valid. A rephrased bullet's new text inherits the paragraph's own character style; only bold and links
+     are set (from the bank's `**bold**` / `[text](url)` markup, recovered from the PDF by
+     `resume markup`). Dropped bullets and projects are deleted as whole paragraphs; a project moved up
+     gets its header's text runs copied with their styles; extra bullet paragraphs are made only by
+     splitting an existing bullet. The title swap replaces just the title text; skills replace just the
+     list after the bold label. No font, size or paragraph style is ever made up.
+   - `drive.files.export` as PDF: exactly one page, else drop the lowest-ranked bullet and redo in a fresh
+     copy (up to 5 times). Then an ATS text check, and a **fidelity check** against the original PDF
+     (pdfplumber): page size, left/top/right content edges, fonts and sizes, and median line pitch must match
+     within 0.5pt, with no character in a font the original doesn't use. Any difference → the version is
+     stored as rejected and never attached.
+   - `coldstart resume render-base` copies the template with no changes, exports it and runs the strict
+     check (all four edges, the exact set of fonts). It proves the pipeline is lossless, and tailoring is
+     refused until it has passed for the current template and original PDF.
+   `renderer = "typst"` keeps the local Typst template (no Google access); its output is an approximate
+   format and is labelled so. Each tailor run is stored in `resume_versions` (path, sha256, bank sha256,
+   Google Doc id, selection, critic, gaps).
 6. **Attach.** With `[resume] tailor = true`, `send-new` attaches the lead's latest passing tailored resume
    (if the file is still there with its recorded sha256), else `sender.resume_path`, and records the file in
    the `sent` event. The follow-up attaches that same file; if it has gone missing the follow-up is skipped
    rather than sent with a different resume. `tailor` defaults to false.
+
+Google Docs access: enable the **Google Docs API** and **Google Drive API** in the same Cloud project,
+then `coldstart auth <mailbox> --scopes resume` (the mailbox that owns the resume doc). This adds
+`documents` and `drive` to the existing Gmail token; running `coldstart auth` later keeps them.
 
 ## Follow-ups (component 4)
 

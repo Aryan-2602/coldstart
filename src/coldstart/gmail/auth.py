@@ -16,6 +16,10 @@ SCOPES = [
     "https://www.googleapis.com/auth/gmail.compose",  # drafts.create (follow-up "draft" mode)
 ]
 COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
+DOCS = "https://www.googleapis.com/auth/documents"
+DRIVE = "https://www.googleapis.com/auth/drive"
+# `coldstart auth <mailbox> --scopes resume`: Google Docs + Drive, to copy, edit and export the resume doc
+SCOPE_SETS = {"resume": [DOCS, DRIVE]}
 MAILBOXES = ("personal", "usc")
 
 
@@ -90,7 +94,32 @@ def load_credentials(mailbox):
     return creds
 
 
-def authorize(conn, mailbox, out=print):
+def token_scopes(mailbox):
+    """Scopes the saved token was granted (empty if there's no readable token)."""
+    import json
+    try:
+        data = json.loads(token_path(mailbox).read_text())
+    except (OSError, ValueError):
+        return []
+    sc = data.get("scopes") or []
+    return sc.split() if isinstance(sc, str) else list(sc)
+
+
+def scopes_for(mailbox, extra=()):
+    """The Gmail scopes, plus each requested extra set, plus any extra scopes the existing token
+    already has (re-running `auth` without --scopes never drops the resume permission)."""
+    want = list(SCOPES)
+    for name in extra:
+        if name not in SCOPE_SETS:
+            raise AuthError(f"unknown scope set {name!r}; use one of {', '.join(SCOPE_SETS)}")
+        want += SCOPE_SETS[name]
+    for sc in token_scopes(mailbox):
+        if any(sc in v for v in SCOPE_SETS.values()):
+            want.append(sc)
+    return list(dict.fromkeys(want))
+
+
+def authorize(conn, mailbox, out=print, extra_scopes=()):
     """Interactive browser sign-in; saves the token and records the address in `mailboxes`."""
     if mailbox not in MAILBOXES:
         raise AuthError(f"unknown mailbox {mailbox!r}; use one of {', '.join(MAILBOXES)}")
@@ -98,7 +127,8 @@ def authorize(conn, mailbox, out=print):
         from google_auth_oauthlib.flow import InstalledAppFlow
     except ImportError:
         raise AuthError('Gmail support is not installed: pip install -e ".[gmail]"')
-    flow = InstalledAppFlow.from_client_secrets_file(str(client_path(mailbox)), SCOPES)
+    scopes = scopes_for(mailbox, extra_scopes)
+    flow = InstalledAppFlow.from_client_secrets_file(str(client_path(mailbox)), scopes)
     out(f"Opening a browser to sign in to your {mailbox} account...")
     try:
         creds = flow.run_local_server(port=0, open_browser=True, timeout_seconds=300,
@@ -119,12 +149,17 @@ def authorize(conn, mailbox, out=print):
             "INSERT INTO mailboxes(name, address, history_id) VALUES (?,?,?) "
             "ON CONFLICT(name) DO UPDATE SET address=excluded.address, history_id=excluded.history_id",
             (mailbox, profile["emailAddress"], str(profile.get("historyId", ""))))
+    missing = [sc for sc in scopes if not creds.has_scopes([sc])]
     out(f"{mailbox}: authorized as {profile['emailAddress']} at "
         f"{datetime.now().isoformat(timespec='seconds')}; token in {token_path(mailbox)}")
+    if missing:
+        out("warning: these permissions were not granted (tick every box on the consent screen): "
+            + ", ".join(sc.rsplit("/", 1)[-1] for sc in missing))
     return profile["emailAddress"]
 
 
 def require_scope(creds, scope, mailbox, why):
     if not creds.has_scopes([scope]):
+        extra = "".join(f" --scopes {name}" for name, v in SCOPE_SETS.items() if scope in v)
         raise AuthError(f"{why} needs the {scope.rsplit('/', 1)[-1]} permission, which the {mailbox} "
-                        f"token doesn't have: run `coldstart auth {mailbox}` to re-consent")
+                        f"token doesn't have: run `coldstart auth {mailbox}{extra}` to re-consent")

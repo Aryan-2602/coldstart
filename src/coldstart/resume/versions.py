@@ -11,16 +11,32 @@ from pathlib import Path
 from . import bank as B
 
 
-def store(conn, lead_id, *, status, path=None, bank_sha256, selection, critic, gaps):
+def store(conn, lead_id, *, status, path=None, bank_sha256, selection, critic, gaps, gdoc_id=None):
     sha = B.sha256_file(path) if path else None
     with conn:
         cur = conn.execute(
             """INSERT INTO resume_versions(lead_id, status, path, sha256, bank_sha256, selection_json,
-                   critic_json, gaps_json, created_at) VALUES (?,?,?,?,?,?,?,?,?)""",
+                   critic_json, gaps_json, created_at, gdoc_id) VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (lead_id, status, str(path) if path else None, sha, bank_sha256,
              json.dumps(selection, ensure_ascii=False), json.dumps(critic, ensure_ascii=False),
-             json.dumps(gaps, ensure_ascii=False), datetime.now().isoformat(timespec="seconds")))
+             json.dumps(gaps, ensure_ascii=False), datetime.now().isoformat(timespec="seconds"), gdoc_id))
     return cur.lastrowid
+
+
+def store_base_check(conn, *, template_doc_id, original_sha256, doc_id, path, problems):
+    with conn:
+        return conn.execute(
+            """INSERT INTO resume_base_checks(template_doc_id, original_sha256, doc_id, path, passed,
+                   problems_json, created_at) VALUES (?,?,?,?,?,?,?)""",
+            (template_doc_id, original_sha256, doc_id, str(path), int(not problems),
+             json.dumps(problems, ensure_ascii=False), datetime.now().isoformat(timespec="seconds"))).lastrowid
+
+
+def base_check_passed(conn, template_doc_id, original_sha256):
+    """Has `resume render-base` passed for this template and this original PDF (latest run)?"""
+    row = conn.execute("""SELECT passed FROM resume_base_checks WHERE template_doc_id = ? AND original_sha256 = ?
+                          ORDER BY id DESC LIMIT 1""", (template_doc_id, original_sha256)).fetchone()
+    return bool(row and row["passed"])
 
 
 def latest(conn, lead_id, status="passed"):

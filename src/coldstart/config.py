@@ -30,7 +30,9 @@ DEFAULTS = {
     },
     "resume": {"tailor": False, "max_bullets_per_role": 3, "max_projects": 3,
                "bank_path": "resume/bank.yaml", "suggestions_path": "resume/bank.suggestions.yaml",
-               "out_dir": "resume/out", "template": "resume/template.typ", "github": "", "site": ""},
+               "out_dir": "resume/out", "template": "resume/template.typ", "github": "", "site": "",
+               "renderer": "gdocs", "template_doc_id": "", "gdocs_mailbox": "personal",
+               "out_folder_name": "Coldstart resumes"},
     "llm": {"provider": "gemini", "model_env": "GEMINI_MODEL", "key_env": "GEMINI_API_KEY",
             "temperature": 0.4, "max_rewrites": 2},
     "style": {"banned_chars": ["—", "!"], "max_numbers": 1, "subject_max_words": 9,
@@ -64,6 +66,10 @@ def merge(data):
         cfg.setdefault(section, {}).update(values)
     if cfg["sender"]["mode"] not in ("send", "draft"):
         raise ConfigError(f"sender.mode must be 'send' or 'draft', not {cfg['sender']['mode']!r}")
+    if cfg["resume"]["renderer"] not in ("gdocs", "typst"):
+        raise ConfigError(f"resume.renderer must be 'gdocs' or 'typst', not {cfg['resume']['renderer']!r}")
+    if cfg["resume"]["gdocs_mailbox"] not in ("personal", "usc"):
+        raise ConfigError("resume.gdocs_mailbox must be 'personal' or 'usc'")
     if cfg["followup"]["max_followups"] != 1:
         raise ConfigError("only max_followups = 1 is supported")
     return cfg

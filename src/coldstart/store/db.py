@@ -78,9 +78,28 @@ def _v6_resume_versions(conn):
     conn.execute(RESUME_VERSIONS_SQL)
 
 
+BASE_CHECKS_SQL = """CREATE TABLE IF NOT EXISTS resume_base_checks (
+    id              INTEGER PRIMARY KEY,
+    template_doc_id TEXT NOT NULL,
+    original_sha256 TEXT NOT NULL,
+    doc_id          TEXT,
+    path            TEXT,
+    passed          INTEGER NOT NULL,
+    problems_json   TEXT,
+    created_at      TEXT NOT NULL)"""
+
+
+def _v7_gdocs(conn):
+    """Google Docs renderer: the rendered copy's doc id, and `resume render-base` results."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(resume_versions)")}
+    if "gdoc_id" not in cols:
+        conn.execute("ALTER TABLE resume_versions ADD COLUMN gdoc_id TEXT")
+    conn.execute(BASE_CHECKS_SQL)
+
+
 # version -> migration that brings the DB from version-1 to version
 MIGRATIONS = {2: _v2_gmail, 3: _v3_writer, 4: _v4_draft_error_status, 5: _v5_draft_superseded_status,
-              6: _v6_resume_versions}
+              6: _v6_resume_versions, 7: _v7_gdocs}
 LATEST = max(MIGRATIONS)
 
 

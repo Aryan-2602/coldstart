@@ -8,7 +8,7 @@
   coldstart move <lead_id> <state> [--note TEXT] [--reopen]
   coldstart set-next <lead_id> <YYYY-MM-DD>
   coldstart verify-contact <email>
-  coldstart auth <personal|usc>
+  coldstart auth <personal|usc> [--scopes resume]
   coldstart sync [--mailbox M] [--since YYYY-MM-DD] [--apply] [--classify]
   coldstart followups [--dry-run] [--limit N] [--now ISO]
   coldstart report
@@ -19,7 +19,7 @@
   coldstart send-new [--dry-run] [--limit N] [--now ISO]
   coldstart run [--dry-run] [--limit N] [--now ISO]
   coldstart resume extract [PDF] [--force] | check | suggest [--github U] [--site URL] [--linkedin-export DIR]
-  coldstart resume tailor <lead_id> [--jd FILE] | show <lead_id>
+  coldstart resume tailor <lead_id> [--jd FILE] | show <lead_id> | markup [PDF] | render-base
 
 DB path: data/coldstart.db, or $COLDSTART_DB.
 """
@@ -174,7 +174,7 @@ def cmd_verify_contact(a, conn):
 
 
 def cmd_auth(a, conn):
-    gauth.authorize(conn, a.mailbox)
+    gauth.authorize(conn, a.mailbox, extra_scopes=a.scopes or ())
 
 
 def cmd_sync(a, conn):
@@ -439,7 +439,8 @@ def cmd_resume(a, conn):
     rc = cfg["resume"]
     try:
         return {"extract": _resume_extract, "check": _resume_check, "suggest": _resume_suggest,
-                "tailor": _resume_tailor, "show": _resume_show}[a.action](a, conn, cfg, rc)
+                "tailor": _resume_tailor, "show": _resume_show, "markup": _resume_markup,
+                "render-base": _resume_render_base}[a.action](a, conn, cfg, rc)
     except B.BankError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -513,6 +514,74 @@ def _resume_suggest(a, conn, cfg, rc):
     return 0
 
 
+def _gdocs_client(cfg):
+    from .resume.gdocs import GoogleClients
+    mb = cfg["resume"]["gdocs_mailbox"]
+    creds = gauth.load_credentials(mb)
+    for sc in (gauth.DOCS, gauth.DRIVE):
+        gauth.require_scope(creds, sc, mb, "rendering the resume through Google Docs")
+    return GoogleClients(creds)
+
+
+def _resume_markup(a, conn, cfg, rc):
+    """Recover bold runs and links from the PDF into bank bullets (**bold**, [text](url))."""
+    import shutil
+
+    from .resume import bank as B, markup as M
+    pdf = Path(a.arg or cfg["sender"]["resume_path"])
+    bank = B.load_checked(rc["bank_path"], reviewed=False)
+    backup = Path(str(rc["bank_path"]) + ".bak")
+    shutil.copy(rc["bank_path"], backup)
+    bank, changed, missing = M.merge(bank, pdf)
+    B.save(bank, rc["bank_path"])
+    print(f"{rc['bank_path']}: markup added to {len(changed)} bullet(s); backup in {backup}")
+    for m in missing:
+        print(f"  left as is (its text isn't in {pdf.name}): {m}")
+    print("approved_titles, skill levels, reviewed and every other field are unchanged")
+    return 0
+
+
+def _resume_render_base(a, conn, cfg, rc):
+    """Copy the template doc with NO changes, export it, and compare with the original PDF."""
+    from datetime import date as _date
+
+    from .resume import bank as B, gdocs, versions as V
+    original = Path(cfg["sender"]["resume_path"])
+    if not original.exists():
+        print(f"error: no original resume PDF at {original}", file=sys.stderr)
+        return 1
+    if not rc["template_doc_id"]:
+        print("error: set [resume] template_doc_id (from your resume Google Doc's URL)", file=sys.stderr)
+        return 2
+    client = _gdocs_client(cfg)
+    out = Path(rc["out_dir"]) / f"base-check_{_date.today().isoformat()}.pdf"
+    try:
+        doc_id, pdf, problems = gdocs.render_base(client, rc, day=_date.today(), out_path=out, original_pdf=original)
+    except gdocs.TemplateWriteError:
+        raise
+    except Exception as e:
+        print(f"error: Google Docs/Drive call failed: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    V.store_base_check(conn, template_doc_id=rc["template_doc_id"], original_sha256=B.sha256_file(original),
+                       doc_id=doc_id, path=out, problems=problems)
+    print(f"copied the template unchanged -> https://docs.google.com/document/d/{doc_id}/edit")
+    print(f"exported {out}")
+    if Path(rc["bank_path"]).exists():
+        layout = gdocs.map_layout(client.get(doc_id), B.load(rc["bank_path"]))
+        n = sum(len(s.bullets) for s in layout.sections.values())
+        print(f"mapped to the bank: {len(layout.sections)} sections, {n} bullets, {len(layout.skills)} skill lines")
+        for p in layout.problems:
+            print(f"  ! {p}")
+    if problems:
+        print("FAILED: the copy's export differs from your resume PDF:")
+        for p in problems:
+            print(f"  - {p}")
+        print("tailoring stays blocked until render-base passes")
+        return 1
+    print("PASSED: identical page size, content edges, fonts and sizes, and line pitch; tailoring is allowed")
+    return 0
+
+
 def _print_tailor_attempt(att):
     print(f"  attempt {att.number}: {att.status.upper()}")
     for v in att.violations:
@@ -534,6 +603,15 @@ def _resume_tailor(a, conn, cfg, rc):
         return 1
     jd = Path(a.jd).read_text() if a.jd else ""
     src = T.source_text(lead, jd)
+    original = Path(cfg["sender"]["resume_path"])
+    if rc["renderer"] == "gdocs":
+        if not rc["template_doc_id"]:
+            print("error: set [resume] template_doc_id (from your resume Google Doc's URL)", file=sys.stderr)
+            return 2
+        if not original.exists() or not V.base_check_passed(conn, rc["template_doc_id"], B.sha256_file(original)):
+            print("error: `coldstart resume render-base` has not passed for this template and "
+                  f"{original}; it must pass before any tailoring", file=sys.stderr)
+            return 2
     if (model := _llm_or_exit(cfg)) is None:
         return 2
     bank_sha = B.sha256_file(rc["bank_path"])
@@ -557,18 +635,39 @@ def _resume_tailor(a, conn, cfg, rc):
         print(f"not tailored: {final.status}; sends keep using the base resume")
         return 1
     path = R.out_path(rc["out_dir"], lead["company"], _date.today())
+    gdoc_id, problems = None, []
     try:
-        sel, dropped = R.render(bank, final.selection, path=path, template=rc.get("template"))
+        if rc["renderer"] == "gdocs":
+            from .resume import gdocs
+            res = gdocs.render(_gdocs_client(cfg), rc, bank, final.selection, company=lead["company"],
+                               day=_date.today(), out_path=path, original_pdf=original)
+            sel, dropped, gdoc_id, problems = res.selection, res.dropped, res.doc_id, res.problems
+        else:
+            sel, dropped = R.render(bank, final.selection, path=path, template=rc.get("template"))
+            print("note: renderer = typst: APPROXIMATE FORMAT (not your Google Doc)")
     except R.RenderError as e:
         V.store(conn, lead["id"], status="rejected", bank_sha256=bank_sha, selection=final.selection,
                 critic={**critic, "render": str(e)}, gaps=final.gaps)
         print(f"error: render failed: {e}", file=sys.stderr)
         return 1
     critic["dropped_to_fit"] = dropped
+    critic["renderer"] = rc["renderer"] + ("" if rc["renderer"] == "gdocs" else " (approximate format)")
+    if problems:
+        critic["fidelity"] = problems
+        vid = V.store(conn, lead["id"], status="rejected", path=path, bank_sha256=bank_sha, selection=sel,
+                      critic=critic, gaps=final.gaps, gdoc_id=gdoc_id)
+        print(f"error: {path} (version #{vid}) differs from your resume's format, so it won't be attached:",
+              file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        return 1
     vid = V.store(conn, lead["id"], status="passed", path=path, bank_sha256=bank_sha, selection=sel,
-                  critic=critic, gaps=final.gaps)
-    print(f"wrote {path} (version #{vid}, 1 page, ATS text check passed"
-          + (f", dropped {len(dropped)} bullet(s) to fit" if dropped else "") + ")")
+                  critic=critic, gaps=final.gaps, gdoc_id=gdoc_id)
+    print(f"wrote {path} (version #{vid}, 1 page, "
+          + ("format identical to your resume, " if rc["renderer"] == "gdocs" else "")
+          + "ATS text check passed"
+          + (f", dropped {len(dropped)} bullet(s) to fit" if dropped else "") + ")"
+          + (f"\n  Google Doc: https://docs.google.com/document/d/{gdoc_id}/edit" if gdoc_id else ""))
     _print_gaps(final.gaps)
     if not rc["tailor"]:
         print("note: [resume] tailor = false, so send-new still attaches the base resume")
@@ -683,6 +782,8 @@ def build_parser():
 
     au = sub.add_parser("auth", help="sign in to a mailbox (opens a browser)")
     au.add_argument("mailbox", choices=gauth.MAILBOXES)
+    au.add_argument("--scopes", action="append", choices=sorted(gauth.SCOPE_SETS),
+                    help="also grant: resume = Google Docs + Drive (copy, edit and export the resume doc)")
     au.set_defaults(fn=cmd_auth)
 
     sy = sub.add_parser("sync", help="read Gmail: thread ids, bounces, replies (dry run unless --apply)")
@@ -739,8 +840,8 @@ def build_parser():
     rp.set_defaults(fn=cmd_report)
 
     rs = sub.add_parser("resume", help="resume bank and tailoring (component 6)")
-    rs.add_argument("action", choices=["extract", "check", "suggest", "tailor", "show"])
-    rs.add_argument("arg", nargs="?", help="extract: PDF path; tailor/show: lead id")
+    rs.add_argument("action", choices=["extract", "check", "suggest", "tailor", "show", "markup", "render-base"])
+    rs.add_argument("arg", nargs="?", help="extract/markup: PDF path; tailor/show: lead id")
     rs.add_argument("--force", action="store_true", help="extract: overwrite an existing bank.yaml")
     rs.add_argument("--jd", help="tailor: job description file")
     rs.add_argument("--github", help="suggest: GitHub user")

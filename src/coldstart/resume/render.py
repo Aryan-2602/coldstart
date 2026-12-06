@@ -1,4 +1,7 @@
-"""Render a selection to a 1-page, ATS-safe PDF with Typst.
+"""Render a selection to a 1-page, ATS-safe PDF with Typst (renderer = "typst").
+
+This is an APPROXIMATE format: its own template, not Aryan's Google Doc. The default renderer is
+gdocs.py, which edits a copy of the original Google Doc so the format is identical.
 
   - template: resume/template.typ if present, else the packaged template.typ
   - output: resume/out/<company-slug>_<YYYY-MM-DD>.pdf (a _2, _3 suffix rather than overwrite a file
@@ -12,6 +15,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from . import bank as B
 from .textmatch import norm
 
 HEADINGS = {"education": "EDUCATION", "experience": "EXPERIENCE", "projects": "PROJECTS",
@@ -50,14 +54,14 @@ def document(bank, sel):
                       for e in bank["education"]],
         "experience": [{"org": e["org"], "title": sel["title_choice"].get(e["id"], e["official_title"]),
                         "location": e.get("location") or "", "dates": e["dates"],
-                        "bullets": [it["text"] for it in sel["bullets"].get(e["id"], [])]}
+                        "bullets": [B.plain(it["text"]) for it in sel["bullets"].get(e["id"], [])]}
                        for e in bank["experience"]],
         "projects": [{"name": projs[pid]["name"], "link": projs[pid].get("link") or "",
                       "link_label": _link_label(projs[pid].get("link")),
-                      "bullets": [it["text"] for it in sel["bullets"].get(pid, [])]}
+                      "bullets": [B.plain(it["text"]) for it in sel["bullets"].get(pid, [])]}
                      for pid in sel["projects"] if pid in projs],
         "skills": [{"category": c, "names": by_cat[c]} for c in order],
-        "achievements": [a["text"] for a in bank.get("achievements") or []],
+        "achievements": [B.plain(a["text"]) for a in bank.get("achievements") or []],
     }
 
 

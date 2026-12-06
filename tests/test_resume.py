@@ -96,7 +96,8 @@ JUDGE_OK = {"bullets": [{"bank_id": "agie-b1", "meaning_preserved": {"score": 5,
 @pytest.fixture
 def rcfg(cfg, tmp_path):
     cfg["resume"].update({"bank_path": str(tmp_path / "bank.yaml"), "out_dir": str(tmp_path / "out"),
-                          "suggestions_path": str(tmp_path / "sugg.yaml"), "template": str(tmp_path / "none.typ")})
+                          "suggestions_path": str(tmp_path / "sugg.yaml"), "template": str(tmp_path / "none.typ"),
+                          "renderer": "typst"})
     return cfg
 
 
@@ -512,11 +513,14 @@ def test_v5_db_migrates_to_resume_versions(tmp_path):
     from coldstart.store import db
     c = db.init_db(db.connect(str(tmp_path / "m.db")))
     c.execute("DROP TABLE resume_versions")
+    c.execute("DROP TABLE resume_base_checks")
     c.execute("PRAGMA user_version = 5")
     c.commit()
     db.init_db(c)
-    assert db.schema_version(c) == db.LATEST == 6
+    assert db.schema_version(c) == db.LATEST == 7
     assert c.execute("SELECT count(*) FROM resume_versions").fetchone()[0] == 0
+    assert "gdoc_id" in {r[1] for r in c.execute("PRAGMA table_info(resume_versions)")}
+    assert c.execute("SELECT count(*) FROM resume_base_checks").fetchone()[0] == 0
 
 
 # ---- suggestions --------------------------------------------------------------

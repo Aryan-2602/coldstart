@@ -55,6 +55,8 @@ write new content.
       (do not add "Kubernetes" because the job wants it);
     * not change what was done, by whom, or how much; be at most 15% longer than the original.
   When in doubt, keep the bank text unchanged.
+  Bank text marks the original resume's formatting: **bold** and [link text](url). Keep that markup on
+  the words you keep; never bold a phrase that isn't bold in the bank and never add a link.
 - projects: {min_projects} to {max_projects} project ids, most relevant first.
 - skills: names copied exactly from SELECTABLE SKILLS, most relevant first. Never a skill outside that list.
 - jd_keywords: the job's key skills/technologies, copied from the JOB text.
@@ -135,9 +137,19 @@ def new_terms(original, rewrite, vocab):
 
 
 def rewrite_violations(bank_id, original, rewrite, vocab):
-    if norm(rewrite) == norm(original):
+    if rewrite.strip() == original.strip():
         return []
     out = []
+    bold = [norm(x) for x in B.markup_bold(original)]
+    for x in B.markup_bold(rewrite):
+        if not any(norm(x) in o for o in bold):
+            out.append(Violation("bold_not_in_original", f"{bank_id}: {x!r} is not bold in the original"))
+    for u in B.markup_urls(rewrite):
+        if u not in B.markup_urls(original):
+            out.append(Violation("link_not_in_original", f"{bank_id}: {u!r} is not linked in the original"))
+    original, rewrite = B.plain(original), B.plain(rewrite)
+    if norm(rewrite) == norm(original):
+        return out
     on, nn = set(B.numbers(original)), set(B.numbers(rewrite))
     for x in sorted(on - nn):
         out.append(Violation("number_dropped", f"{bank_id}: {x!r} is in the original but not the rewrite"))
@@ -169,7 +181,7 @@ def coverage(bank, keywords):
     """(missing, familiar_only): JD keywords the bank doesn't have at all, and ones it has only at
     level 'familiar' (so they are never listed)."""
     skills = B.skill_index(bank)
-    texts = [b["text"] for _, b in B.bullet_index(bank).values()]
+    texts = [B.plain(b["text"]) for _, b in B.bullet_index(bank).values()]
     texts += [p["name"] for p in bank.get("projects") or []]
     texts += sorted({s["category"] for s in skills.values() if s.get("category")})
     missing, familiar = [], []
@@ -276,14 +288,14 @@ def complete(bank, sel, cfg):
 def rewritten(bank, sel):
     """[(bank_id, original, rewrite)] for bullets whose text was changed."""
     idx = B.bullet_index(bank)
-    return [(it["bank_id"], idx[it["bank_id"]][1]["text"], it["text"])
+    return [(it["bank_id"], B.plain(idx[it["bank_id"]][1]["text"]), B.plain(it["text"]))
             for items in sel["bullets"].values() for it in items
-            if it["bank_id"] in idx and norm(it["text"]) != norm(idx[it["bank_id"]][1]["text"])]
+            if it["bank_id"] in idx and it["text"].strip() != idx[it["bank_id"]][1]["text"].strip()]
 
 
 def judge_check(judge, bank, sel, source_text):
     changed = rewritten(bank, sel)
-    chosen = [f"- [{it['bank_id']}] {it['text']}" for items in sel["bullets"].values() for it in items]
+    chosen = [f"- [{it['bank_id']}] {B.plain(it['text'])}" for items in sel["bullets"].values() for it in items]
     user = ("JOB:\n" + source_text + "\n\nSELECTED BULLETS:\n" + "\n".join(chosen)
             + "\n\nPROJECTS: " + ", ".join(sel["projects"]) + "\nSKILLS: " + ", ".join(sel["skills"])
             + "\n\nREWRITTEN BULLETS (original -> rewrite):\n"

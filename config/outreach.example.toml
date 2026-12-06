@@ -69,7 +69,12 @@ max_bullets_per_role = 3
 max_projects = 3
 bank_path = "resume/bank.yaml"  # from `coldstart resume extract`; review it, then set reviewed: true
 out_dir = "resume/out"          # tailored PDFs: <company-slug>_<YYYY-MM-DD>.pdf
-template = "resume/template.typ"   # optional override of the packaged Typst template
+renderer = "gdocs"              # "gdocs": edit a copy of your resume's Google Doc (identical format)
+                                # "typst": local approximation, no Google access
+template_doc_id = ""            # the id in your resume Google Doc's URL: docs.google.com/document/d/<id>/edit
+gdocs_mailbox = "personal"      # whose Google account owns that doc (`coldstart auth <it> --scopes resume`)
+out_folder_name = "Coldstart resumes"   # Drive folder for the tailored copies (created if missing)
+template = "resume/template.typ"   # renderer = "typst" only: optional override of the packaged template
 github = ""                     # defaults for `coldstart resume suggest`
 site = ""
 

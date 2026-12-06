@@ -1,0 +1,513 @@
+"""Render a tailored resume through Aryan's own Google Doc, so the format is IDENTICAL to his resume.
+
+  1. drive.files.copy(template_doc_id) -> "Resume – <Company> – <date>" in the out folder. The template
+     itself is never written: every write goes through Guarded, which raises TemplateWriteError for it.
+  2. documents.get the copy and map it to the bank (map_layout): a role/project is found by its header
+     paragraph (org / project name), each bullet paragraph by its text (markup stripped, fuzzy >= 0.9),
+     each skills line by its "<Category>:" label.
+  3. One documents.batchUpdate, its edits processed from the END of the document backwards so earlier
+     indexes stay valid (build_requests):
+       - replace a bullet: insert the new plain text after the old text's first character (so it
+         inherits that paragraph's own character style), delete the old text, then set ONLY bold and
+         link (clear both, then bold spans and links from the **…** / [text](url) markup)
+       - drop a bullet / project: delete its whole paragraph range (a project's header + bullets)
+       - more bullets than a slot has, or a project moved: new paragraphs are made only by splitting an
+         existing paragraph of the same kind (which copies its paragraph style); a moved project's
+         header text runs are copied with their original text styles. No paragraph style is ever made up.
+       - title swap: replace only the title text on the role's title line (tab + date untouched)
+       - skills: replace the comma list after each "<Category>:" label (label untouched)
+  4. drive.files.export(application/pdf) -> resume/out/<company>_<date>.pdf; must be exactly 1 page,
+     else drop the lowest-ranked bullet and redo in a fresh copy (<= 5 times).
+  5. fidelity.check against the original PDF; any difference fails the version.
+"""
+import io
+import re
+from dataclasses import dataclass, field
+
+from . import bank as B
+from . import fidelity as FID
+from .render import RenderError, drop_lowest
+from .textmatch import alnum, norm, similarity
+
+FOLDER_MIME = "application/vnd.google-apps.folder"
+BULLET_GLYPH_RE = re.compile(r"^[ \t]*[●•▪◦·■➢►–-][ \t]*")
+MATCH_THRESHOLD = 0.9
+
+
+class TemplateWriteError(Exception):
+    """Something tried to write to the template doc. This must never happen."""
+
+
+class GDocsError(RenderError):
+    pass
+
+
+def u16(s):
+    """Google Docs indexes count UTF-16 code units."""
+    return len(s.encode("utf-16-le")) // 2
+
+
+# ---- clients -------------------------------------------------------------------
+
+class GoogleClients:
+    """Thin wrapper over the Docs and Drive APIs (google-api-python-client)."""
+
+    def __init__(self, creds):
+        from googleapiclient.discovery import build
+        self.docs = build("docs", "v1", credentials=creds, cache_discovery=False)
+        self.drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+
+    def copy(self, file_id, name, parent):
+        body = {"name": name, **({"parents": [parent]} if parent else {})}
+        return self.drive.files().copy(fileId=file_id, body=body, fields="id",
+                                       supportsAllDrives=True).execute()["id"]
+
+    def get(self, doc_id):
+        return self.docs.documents().get(documentId=doc_id).execute()
+
+    def batch_update(self, doc_id, requests):
+        return self.docs.documents().batchUpdate(documentId=doc_id, body={"requests": requests}).execute()
+
+    def export_pdf(self, file_id):
+        return self.drive.files().export(fileId=file_id, mimeType="application/pdf").execute()
+
+    def delete(self, file_id):
+        return self.drive.files().delete(fileId=file_id, supportsAllDrives=True).execute()
+
+    def folder(self, name):
+        q = f"mimeType='{FOLDER_MIME}' and name='{name.replace(chr(39), chr(92) + chr(39))}' and trashed=false"
+        hits = self.drive.files().list(q=q, fields="files(id,name)", spaces="drive").execute().get("files", [])
+        if hits:
+            return hits[0]["id"]
+        return self.drive.files().create(body={"name": name, "mimeType": FOLDER_MIME}, fields="id").execute()["id"]
+
+
+class Guarded:
+    """Every write goes through here, and none may target the template doc."""
+
+    WRITES = ("batch_update", "delete")
+
+    def __init__(self, client, template_id):
+        if not template_id:
+            raise GDocsError("set [resume] template_doc_id (the id in your resume Google Doc's URL)")
+        self.client, self.template_id = client, template_id
+
+    def _guard(self, file_id):
+        if file_id == self.template_id:
+            raise TemplateWriteError(f"refusing to write to the template doc {file_id}")
+
+    def copy(self, file_id, name, parent):
+        new_id = self.client.copy(file_id, name, parent)
+        assert new_id != self.template_id, "a copy must be a new document"
+        return new_id
+
+    def get(self, doc_id):
+        return self.client.get(doc_id)
+
+    def export_pdf(self, file_id):
+        return self.client.export_pdf(file_id)
+
+    def folder(self, name):
+        return self.client.folder(name)
+
+    def batch_update(self, doc_id, requests):
+        self._guard(doc_id)
+        return self.client.batch_update(doc_id, requests)
+
+    def delete(self, file_id):
+        self._guard(file_id)
+        return self.client.delete(file_id)
+
+
+# ---- document structure ------------------------------------------------------------
+
+@dataclass
+class Run:
+    start: int
+    end: int
+    text: str
+    style: dict
+
+
+@dataclass
+class Para:
+    start: int
+    end: int
+    text: str                    # includes the trailing "\n"
+    runs: list
+    bullet: bool
+
+    @property
+    def body(self):
+        return self.text[:-1] if self.text.endswith("\n") else self.text
+
+    @property
+    def lead(self):
+        """Python length of a typed bullet glyph + spacing at the start ("●\t"), else 0."""
+        m = BULLET_GLYPH_RE.match(self.body)
+        return m.end() if m and (self.bullet or m.group(0).strip()) else 0
+
+    @property
+    def is_bullet(self):
+        return self.bullet or bool(re.match(r"^[ \t]*[●•▪◦·■➢►]", self.body))
+
+    def at(self, offset):
+        """Doc index of a Python offset into this paragraph's text."""
+        return self.start + u16(self.text[:offset])
+
+    @property
+    def content_end(self):
+        return self.at(len(self.body))
+
+
+def paragraphs(doc):
+    out = []
+
+    def walk(content):
+        for el in content or []:
+            if "paragraph" in el:
+                p, runs, text = el["paragraph"], [], ""
+                for e in p.get("elements", []):
+                    if "textRun" in e:
+                        t, st = e["textRun"].get("content", ""), e["textRun"].get("textStyle", {})
+                    else:   # inline objects, page breaks...: keep their index width
+                        t, st = "￼" * (e["endIndex"] - e["startIndex"]), {}
+                    runs.append(Run(e["startIndex"], e["endIndex"], t, st))
+                    text += t
+                out.append(Para(el["startIndex"], el["endIndex"], text, runs, bool(p.get("bullet"))))
+            elif "table" in el:
+                for row in el["table"].get("tableRows", []):
+                    for cell in row.get("tableCells", []):
+                        walk(cell.get("content"))
+            elif "tableOfContents" in el:
+                walk(el["tableOfContents"].get("content"))
+
+    walk(doc["body"]["content"])
+    return sorted(out, key=lambda p: p.start)
+
+
+@dataclass
+class Section:
+    kind: str
+    id: str
+    header: Para
+    title_para: Para = None
+    title_text: str = ""
+    bullets: list = field(default_factory=list)       # [(Para, bank_id)]
+
+    @property
+    def last(self):
+        return self.bullets[-1][0] if self.bullets else (self.title_para or self.header)
+
+
+@dataclass
+class Layout:
+    sections: dict                 # id -> Section, in document order
+    skills: dict                   # category -> (Para, offset just after "<Category>:" + spacing)
+    body_end: int
+    problems: list
+
+
+def map_layout(doc, bank):
+    paras = paragraphs(doc)
+    problems, sections, used = [], {}, set()
+    body_end = max(p.end for p in paras) if paras else 1
+    wanted = [("experience", e["id"], e["org"], e) for e in bank["experience"]] + \
+             [("project", p["id"], p["name"], p) for p in bank["projects"]]
+    for kind, sid, name, entry in wanted:
+        hit = next((i for i, p in enumerate(paras) if i not in used and not p.is_bullet
+                    and alnum(name) and alnum(p.body).startswith(alnum(name))), None)
+        if hit is None:
+            problems.append(f"{kind} {sid}: no header paragraph starting with {name!r}")
+            continue
+        used.add(hit)
+        sec = Section(kind, sid, paras[hit])
+        j = hit + 1
+        if kind == "experience":
+            titles = [entry["official_title"]] + [t for t in entry["approved_titles"] if t != entry["official_title"]]
+            head = paras[hit].body
+            cands = []
+            if "\u000b" in head:
+                cands.append(paras[hit])
+            if hit + 1 < len(paras) and not paras[hit + 1].is_bullet:
+                cands.append(paras[hit + 1])
+            for cand in cands:
+                t = next((t for t in titles if t in cand.body.split("\u000b")[-1]), None)
+                if t:
+                    sec.title_para, sec.title_text = cand, t
+                    break
+            if sec.title_para is None:
+                problems.append(f"experience {sid}: title line with {entry['official_title']!r} not found")
+            elif sec.title_para is not paras[hit]:
+                j = hit + 2
+        bank_bullets = entry.get("bullets") or []
+        while j < len(paras) and paras[j].is_bullet:
+            p = paras[j]
+            text = p.body[p.lead:]
+            scored = sorted(((similarity(B.plain(b["text"]), text), b["id"]) for b in bank_bullets), reverse=True)
+            if scored and scored[0][0] >= MATCH_THRESHOLD:
+                sec.bullets.append((p, scored[0][1]))
+            else:
+                problems.append(f"{kind} {sid}: bullet not in the bank: {text[:70]!r}")
+            j += 1
+        if not sec.bullets:
+            problems.append(f"{kind} {sid}: no bullet paragraphs found under {name!r}")
+        sections[sid] = sec
+    order = sorted(sections.values(), key=lambda s: s.header.start)
+    sections = {s.id: s for s in order}
+    skills = {}
+    for cat in dict.fromkeys(s.get("category") for s in bank["skills"] if s.get("category")):
+        p = next((p for p in paras if not p.is_bullet and norm(p.body).startswith(norm(cat) + ":")), None)
+        if p is None:
+            problems.append(f"skills: no line starting with {cat + ':'!r}")
+            continue
+        k = p.body.index(":") + 1
+        while k < len(p.body) and p.body[k] in " \t":
+            k += 1
+        skills[cat] = (p, k)
+    return Layout(sections, skills, body_end, problems)
+
+
+# ---- requests ------------------------------------------------------------------------
+
+def _range(s, e):
+    return {"startIndex": s, "endIndex": e}
+
+
+def _markup_requests(start, markup):
+    """Set ONLY bold and link on the text at `start`: clear both, then the markup's spans."""
+    plain, bold, links = B.parse_markup(markup)
+    n = u16(plain)
+    if not n:
+        return []
+    reqs = [{"updateTextStyle": {"range": _range(start, start + n), "textStyle": {"bold": False},
+                                 "fields": "bold,link"}}]
+    for s, e in bold:
+        reqs.append({"updateTextStyle": {"range": _range(start + u16(plain[:s]), start + u16(plain[:e])),
+                                         "textStyle": {"bold": True}, "fields": "bold"}})
+    for s, e, url in links:
+        reqs.append({"updateTextStyle": {"range": _range(start + u16(plain[:s]), start + u16(plain[:e])),
+                                         "textStyle": {"link": {"url": url}}, "fields": "link"}})
+    return reqs
+
+
+def _replace(s, e, new):
+    """Replace doc range [s, e) (non-empty) with `new`, which inherits the style of the old first char."""
+    n = u16(new)
+    if not n:
+        return [{"deleteContentRange": {"range": _range(s, e)}}]
+    reqs = [{"insertText": {"location": {"index": s + 1}, "text": new}}]
+    if e > s + 1:
+        reqs.append({"deleteContentRange": {"range": _range(s + 1 + n, e + n)}})
+    reqs.append({"deleteContentRange": {"range": _range(s, s + 1)}})
+    return reqs
+
+
+@dataclass
+class Op:
+    anchor: int
+    requests: list
+    what: str
+
+
+def replace_bullet(para, markup):
+    s = para.at(para.lead)
+    plain = B.plain(markup)
+    return Op(s, _replace(s, para.content_end, plain) + _markup_requests(s, markup), f"replace bullet at {s}")
+
+
+def delete_paras(first, last, body_end):
+    s, e = first.start, last.end
+    if e >= body_end:              # the document's final newline can't be deleted
+        s, e = s - 1, e - 1
+    return Op(s, [{"deleteContentRange": {"range": _range(s, e)}}], f"delete {s}-{e}")
+
+
+def append_bullets(after, markups):
+    """New bullet paragraphs after `after`, made by splitting it (so they copy its paragraph style).
+    A typed glyph prefix is copied with its original run's text style."""
+    at = after.content_end
+    lead_text = after.body[:after.lead]
+    lead_run = next((r for r in after.runs if r.text.strip()), None) if lead_text.strip() else None
+    pieces, reqs, pos = [], [], at + 1
+    for m in markups:
+        pieces.append(lead_text + B.plain(m))
+    text = "".join("\n" + p for p in pieces)
+    reqs.append({"insertText": {"location": {"index": at}, "text": text}})
+    for m in markups:
+        if lead_run is not None:
+            reqs.append({"updateTextStyle": {"range": _range(pos, pos + u16(lead_text)),
+                                             "textStyle": lead_run.style, "fields": "*"}})
+        body_at = pos + u16(lead_text)
+        reqs += _markup_requests(body_at, m)
+        pos = body_at + u16(B.plain(m)) + 1
+    return Op(at, reqs, f"append {len(markups)} bullet(s) at {at}")
+
+
+def copy_header(target, source):
+    """Make `target` header paragraph's text a copy of `source`'s text runs, each with its own style."""
+    runs = []
+    for r in source.runs:
+        t = r.text.replace("\n", "")
+        if t:
+            runs.append((t, r.style))
+    text = "".join(t for t, _ in runs)
+    s = target.start
+    reqs = _replace(s, target.content_end, text)
+    pos = s
+    for t, st in runs:
+        reqs.append({"updateTextStyle": {"range": _range(pos, pos + u16(t)), "textStyle": st, "fields": "*"}})
+        pos += u16(t)
+    return Op(s, reqs, f"header {source.body[:30]!r} at {s}")
+
+
+def _fill_slot(ops, slot_bullets, items, bank_text, body_end):
+    """Put `items` [{bank_id, text}] into a section's bullet paragraphs, in order.
+
+    If every item is an unchanged bank bullet already in this section, in the same order, the other
+    paragraphs are simply deleted (nothing is retyped). Otherwise items fill the paragraphs in order:
+    changed text is replaced, extra paragraphs deleted, missing ones appended by splitting."""
+    ids = [bid for _, bid in slot_bullets]
+    kept = [it["bank_id"] for it in items]
+    unchanged = all(it["text"].strip() == bank_text.get(it["bank_id"], "").strip() for it in items)
+    if unchanged and all(k in ids for k in kept) and [i for i in ids if i in kept] == kept:
+        for para, bid in slot_bullets:
+            if bid not in kept:
+                ops.append(delete_paras(para, para, body_end))
+        return
+    for k, it in enumerate(items[:len(slot_bullets)]):
+        para, bid = slot_bullets[k]
+        unchanged = bid == it["bank_id"] and it["text"].strip() == bank_text.get(bid, "").strip()
+        if not unchanged:
+            ops.append(replace_bullet(para, it["text"]))
+    if len(items) > len(slot_bullets):
+        ops.append(append_bullets(slot_bullets[-1][0], [it["text"] for it in items[len(slot_bullets):]]))
+    elif len(items) < len(slot_bullets):
+        ops.append(delete_paras(slot_bullets[len(items)][0], slot_bullets[-1][0], body_end))
+
+
+def build_ops(layout, bank, sel):
+    """Every edit as an Op; caller sorts them back-to-front."""
+    ops = []
+    bank_text = {bid: b["text"] for bid, (_, b) in B.bullet_index(bank).items()}
+    exps = {e["id"]: e for e in bank["experience"]}
+    for sid, sec in layout.sections.items():
+        if sec.kind != "experience":
+            continue
+        title = sel["title_choice"].get(sid, exps[sid]["official_title"])
+        if sec.title_para is not None and title != sec.title_text:
+            p = sec.title_para
+            off = p.body.rfind(sec.title_text) if "\u000b" in p.body else p.body.find(sec.title_text)
+            s, e = p.at(off), p.at(off + len(sec.title_text))
+            ops.append(Op(s, _replace(s, e, title), f"title {sec.title_text!r} -> {title!r}"))
+        _fill_slot(ops, sec.bullets, sel["bullets"].get(sid, []), bank_text, layout.body_end)
+    slots = [s for s in layout.sections.values() if s.kind == "project"]
+    chosen = [p for p in sel["projects"] if p in layout.sections]
+    for i, slot in enumerate(slots):
+        if i >= len(chosen):
+            ops.append(delete_paras(slot.header, slot.last, layout.body_end))
+            continue
+        src = layout.sections[chosen[i]]
+        if src.id != slot.id:
+            ops.append(copy_header(slot.header, src.header))
+        _fill_slot(ops, slot.bullets, sel["bullets"].get(src.id, []), bank_text, layout.body_end)
+    cats = {s["name"]: s.get("category") for s in bank["skills"]}
+    for cat, (p, k) in layout.skills.items():
+        names = [n for n in sel["skills"] if cats.get(n) == cat]
+        if not names:
+            ops.append(delete_paras(p, p, layout.body_end))
+            continue
+        new = ", ".join(names)
+        if p.body[k:] != new:
+            s = p.at(k)
+            ops.append(Op(s, _replace(s, p.content_end, new) if p.content_end > s
+                          else [{"insertText": {"location": {"index": s}, "text": new}}], f"skills {cat}"))
+    return ops
+
+
+def build_requests(layout, bank, sel):
+    ops = sorted(build_ops(layout, bank, sel), key=lambda o: o.anchor, reverse=True)
+    return [r for o in ops for r in o.requests]
+
+
+# ---- render ------------------------------------------------------------------------------
+
+def pages(pdf_bytes):
+    import pypdf
+    return len(pypdf.PdfReader(io.BytesIO(pdf_bytes)).pages)
+
+
+def pdf_text(pdf_bytes):
+    import pypdf
+    return "\n".join(p.extract_text() or "" for p in pypdf.PdfReader(io.BytesIO(pdf_bytes)).pages)
+
+
+def ats_missing(pdf_bytes, sel):
+    t = "".join(norm(pdf_text(pdf_bytes)).split())
+    want = [B.plain(it["text"]) for items in sel["bullets"].values() for it in items]
+    return [w for w in want if "".join(norm(w).split()) not in t]
+
+
+@dataclass
+class GDocsResult:
+    selection: dict
+    dropped: list
+    doc_id: str
+    pdf: bytes
+    problems: list          # fidelity + ATS; empty = passed
+
+
+def doc_name(company, day):
+    return f"Resume – {company} – {day.isoformat()}"
+
+
+def render(client, rc, bank, sel, *, company, day, out_path, original_pdf, max_drops=5,
+           fidelity=FID.check, ats=None, out=print):
+    import json
+    from pathlib import Path
+    g = Guarded(client, rc["template_doc_id"])
+    folder = g.folder(rc["out_folder_name"])
+    sel = json.loads(json.dumps(sel))
+    dropped = []
+    while True:
+        doc_id = g.copy(g.template_id, doc_name(company, day), folder)
+        doc = g.get(doc_id)
+        layout = map_layout(doc, bank)
+        if layout.problems:
+            g.delete(doc_id)
+            raise GDocsError("the Google Doc doesn't match the bank:\n  " + "\n  ".join(layout.problems))
+        reqs = build_requests(layout, bank, sel)
+        if reqs:
+            g.batch_update(doc_id, reqs)
+        pdf = g.export_pdf(doc_id)
+        n = pages(pdf)
+        if n == 1:
+            break
+        g.delete(doc_id)                      # never the template: Guarded checks
+        if len(dropped) >= max_drops:
+            raise GDocsError(f"still {n} pages after dropping {len(dropped)} bullets")
+        d = drop_lowest(sel, bank)
+        if d is None:
+            raise GDocsError(f"{n} pages and every section is down to one bullet")
+        dropped.append((d[0], d[1]["bank_id"]))
+        out(f"  {n} pages: dropped {d[1]['bank_id']}, re-rendering in a fresh copy")
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(out_path).write_bytes(pdf)
+    problems = list(fidelity(original_pdf, pdf))
+    problems += [f"ATS: the PDF text is missing {m[:60]!r}" for m in (ats or ats_missing)(pdf, sel)]
+    return GDocsResult(sel, dropped, doc_id, pdf, problems)
+
+
+def render_base(client, rc, *, day, out_path, original_pdf, fidelity=FID.check):
+    """Copy the template with NO changes, export it, compare with the original (strict)."""
+    from pathlib import Path
+    g = Guarded(client, rc["template_doc_id"])
+    folder = g.folder(rc["out_folder_name"])
+    doc_id = g.copy(g.template_id, f"Resume – base check – {day.isoformat()}", folder)
+    pdf = g.export_pdf(doc_id)
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(out_path).write_bytes(pdf)
+    problems = list(fidelity(original_pdf, pdf, strict=True))
+    if pages(pdf) != 1:
+        problems.append(f"the export has {pages(pdf)} pages, not 1")
+    return doc_id, pdf, problems

@@ -88,7 +88,19 @@ CREATE TABLE IF NOT EXISTS resume_versions (
     selection_json TEXT,
     critic_json   TEXT,
     gaps_json     TEXT,
-    created_at    TEXT NOT NULL
+    created_at    TEXT NOT NULL,
+    gdoc_id       TEXT
+);
+-- `coldstart resume render-base`: the template copied unchanged must match the original PDF
+CREATE TABLE IF NOT EXISTS resume_base_checks (
+    id              INTEGER PRIMARY KEY,
+    template_doc_id TEXT NOT NULL,
+    original_sha256 TEXT NOT NULL,
+    doc_id          TEXT,
+    path            TEXT,
+    passed          INTEGER NOT NULL,
+    problems_json   TEXT,
+    created_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_resume_versions_lead ON resume_versions(lead_id, status);
 

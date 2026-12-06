@@ -10,6 +10,10 @@
   reviewed: false        # tailoring refuses to run until Aryan has reviewed titles and skill levels
 
 `numbers` is derived from the bullet's text (numbers()); `resume check` flags a stale list.
+
+Bullet text may carry the original resume's formatting as markup: **bold** and [link text](url),
+recovered from the PDF's bold font and link annotations (`coldstart resume markup`). plain() strips it;
+every content check (numbers, terms, length, matching) works on the plain text.
 """
 import hashlib
 import re
@@ -42,9 +46,61 @@ def _yaml():
     return yaml
 
 
+LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]+)\)")
+
+
+def parse_markup(text):
+    """(plain text, bold spans [(start, end)], links [(start, end, url)]); offsets index the plain text."""
+    plain, bold, links = [], [], []
+    pos, i, n = 0, 0, len(text or "")
+    bold_start = None
+    text = text or ""
+    while i < n:
+        if text.startswith("**", i):
+            if bold_start is None:
+                bold_start = pos
+            else:
+                if pos > bold_start:
+                    bold.append((bold_start, pos))
+                bold_start = None
+            i += 2
+            continue
+        m = LINK_RE.match(text, i) if text[i] == "[" else None
+        if m:
+            inner, _, inner_links = parse_markup(m.group(1))
+            start = pos
+            plain.append(inner)
+            pos += len(inner)
+            links.append((start, pos, m.group(2)))
+            i = m.end()
+            continue
+        plain.append(text[i])
+        pos += 1
+        i += 1
+    if bold_start is not None and pos > bold_start:   # unclosed **: treat as bold to the end
+        bold.append((bold_start, pos))
+    return "".join(plain), bold, links
+
+
+def plain(text):
+    """The text without **bold** and [link](url) markup."""
+    return parse_markup(text)[0]
+
+
+def markup_bold(text):
+    """The bold phrases, plain."""
+    p, bold, _ = parse_markup(text)
+    return [p[s:e] for s, e in bold]
+
+
+def markup_urls(text):
+    return [u for _, _, u in parse_markup(text)[2]]
+
+
 def numbers(text):
-    """Every number in the text, as written ("23%" -> "23", "1.3s" -> "1.3", "10,000+" -> "10000")."""
-    return [n.replace(",", "") for n in NUMBER_RE.findall(text or "")]
+    """Every number in the plain text ("23%" -> "23", "1.3s" -> "1.3", "10,000+" -> "10000"); link
+    urls are not text, so their digits don't count."""
+    return [n.replace(",", "") for n in NUMBER_RE.findall(plain(text))]
 
 
 def load(path):

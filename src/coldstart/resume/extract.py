@@ -153,7 +153,7 @@ def verify(bank, text, links):
             p.append(f"{where}: link {u!r} is not a link in the PDF")
 
     def bullet(b, where):
-        r = similarity(b["text"], text)
+        r = similarity(B.plain(b["text"]), text)
         if r < BULLET_THRESHOLD:
             p.append(f"{where} ({b.get('id', '')}): not in the PDF text (best match {r:.2f} < "
                      f"{BULLET_THRESHOLD}): {b['text'][:90]!r}")
