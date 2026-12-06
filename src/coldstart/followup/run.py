@@ -21,7 +21,8 @@ from ..gmail.watcher import check_thread, msg_time, sender, sync_mailbox
 from ..store import states as S
 from . import select
 from .compose import ComposeError, compose
-from .send import build_mime, deliver, is_own, reply_headers, visible_messages
+from .send import Pacer, build_mime, is_own, reply_headers, visible_messages
+from ..reporting import publish
 
 
 @dataclass
@@ -79,7 +80,7 @@ def _plan_text(p):
 class FollowupRun:
     def __init__(self, conn, cfg, *, gmail_factory, mailboxes, now=None, dry_run=False, limit=None,
                  sleep=time.sleep, rand=random.uniform, out=print, logs_dir="data/logs",
-                 bounced_path="data/bounced.txt"):
+                 bounced_path="data/bounced.txt", pacer=None):
         self.conn, self.cfg = conn, cfg
         self.factory, self.mailboxes = gmail_factory, list(mailboxes)
         self.tz = ZoneInfo(cfg["schedule"]["tz"])
@@ -87,7 +88,8 @@ class FollowupRun:
         self.now = now.replace(tzinfo=self.tz) if now.tzinfo is None else now.astimezone(self.tz)
         self.today = self.now.date()
         self.dry_run, self.limit = dry_run, limit
-        self.sleep, self.rand, self.out = sleep, rand, out
+        self.out = out
+        self.pacer = pacer or Pacer(cfg, sleep, rand)
         self.logs_dir, self.bounced_path = Path(logs_dir), bounced_path
         self.mode = "dry run" if dry_run else cfg["sender"]["mode"]
         self.report = Report(self.now, self.mode)
@@ -182,8 +184,6 @@ class FollowupRun:
         if not resume.exists():
             self.report.errors.append(f"resume not found at {resume}; nothing sent")
             return
-        attempts = 1 + self.cfg["pacing"]["max_retries"]
-        gap = (self.cfg["pacing"]["min_gap_seconds"], self.cfg["pacing"]["max_gap_seconds"])
         delivered = 0
         for i, lead in enumerate(eligible):
             if self.limit is not None and delivered >= self.limit:
@@ -221,26 +221,19 @@ class FollowupRun:
                 self.report.planned.append(plan)
                 delivered += 1
                 continue
-            msg_id, err = None, None
-            for attempt in range(attempts):
-                if delivered or attempt:      # pace every send after the first
-                    self.sleep(self.rand(*gap))
-                try:
-                    msg_id = deliver(self.gmail, msg, lead["gmail_thread_id"], self.mode)
-                    break
-                except Exception as e:     # one retry, then log and move on
-                    err = e
-            if msg_id is None:
-                self.report.errors.append(f"{lead['company']}: {self.mode} failed after {attempts} tries "
-                                          f"({type(err).__name__}: {err})")
+            resp, err = self.pacer.deliver(self.gmail, msg, lead["gmail_thread_id"], self.mode)
+            if resp is None:
+                self.report.errors.append(f"{lead['company']}: {self.mode} failed after {self.pacer.attempts} "
+                                          f"tries ({type(err).__name__}: {err})")
                 continue
+            msg_id = resp["id"]
             self._record_followup(lead, msg_id, self._now_iso(),
                                   {"mode": self.mode, "words": c.words, "variant": c.variant, "subject": subject})
             delivered += 1
             self.report.sent.append({k: plan[k] for k in ("name", "company", "words")} | {"mode": self.mode})
             self.out(f"{self.mode}: {plan['name']}, {plan['company']} ({c.words} words)")
 
-    def finish(self):
+    def finish(self, publish_report=True):
         self.report.your_move = [dict(r) for r in select.your_move(self.conn, self.today)]
         md = self.report.markdown()
         if self.dry_run:
@@ -249,30 +242,22 @@ class FollowupRun:
             self.out(md)
             return self.report
         self.out(md)
-        self.logs_dir.mkdir(parents=True, exist_ok=True)
-        day_log = self.logs_dir / f"{self.today.isoformat()}.md"
-        with day_log.open("a") as f:
-            f.write(md + "\n")
-        (self.logs_dir / "last_run.md").write_text(md)
-        marker = self.logs_dir / f"{self.today.isoformat()}.emailed"
-        # three scheduled runs a day: email the report when something happened, or once a day
-        if self.mode == "send" and self.gmail is not None and (self.report.active or not marker.exists()):
-            try:
-                msg = build_mime(from_addr=self.address, to=self.address,
-                                 subject=f"Coldstart follow-ups – {self.today.isoformat()}", body=md)
-                deliver(self.gmail, msg, None, "send")
-                marker.touch()
-            except Exception as e:
-                self.out(f"error: could not email the report ({type(e).__name__}: {e})")
-                with day_log.open("a") as f:
-                    f.write(f"_report email failed: {type(e).__name__}_\n\n")
+        if publish_report:
+            publish(md, title="Coldstart follow-ups", today=self.today, logs_dir=self.logs_dir,
+                    gmail=self.gmail, address=self.address, email=self.mode == "send",
+                    active=self.report.active, out=self.out)
         return self.report
 
-    def run(self):
-        self.sync()
+    def use_gmail(self, gmail, address):
+        """For `coldstart run`, which syncs once and shares the sender client."""
+        self.gmail, self.address = gmail, address
+
+    def run(self, sync=True, publish_report=True):
+        if sync:
+            self.sync()
         if self.gmail is not None:
             self.mark_no_reply()
             self.send_followups()
         else:
             self.report.notes.append(f"Nothing sent: the {self.mailbox} mailbox is unavailable.")
-        return self.finish()
+        return self.finish(publish_report)

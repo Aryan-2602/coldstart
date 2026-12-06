@@ -41,3 +41,31 @@ banned_chars = ["—", "!"]
 max_numbers = 1                              # digit groups: "15-minute" and "Jan 10" each count as one
 banned_phrases = ["I hope this finds you well", "I came across", "thrilled", "passionate",
                   "delve", "leverage", "excited to", "resonates"]
+
+[first_email]
+max_new_per_day = 30
+max_new_per_run = 10
+bounce_window_days = 3
+bounce_threshold = 2            # >= this many outreach bounces in the window ...
+reduced_daily_cap = 10          # ... caps the day at this many new emails
+company_cooldown_days = 14      # at most one person per company per this many days
+cap_exempt_emails = []          # sends to these addresses don't count toward the caps
+body_min_words = 50
+body_max_words = 90
+middle_max_words = 40
+opener = "I'm finishing my degree at Your University."
+code_line_default = "Code's here if useful: github.com/you/project"
+code_line_nlp     = "Code's here if useful: github.com/you/nlp-project"   # NLP / fine-tuning / legal / document AI
+code_line_general = "Portfolio's here if useful: you.example.dev"     # non-technical recipients or broad fits
+ask = "Would you be open to a quick 15-minute chat? I'm available to start Jan 10 on OPT, either full-time or part-time, without immediate sponsorship."
+ask_vc = "Would you be open to a quick 15-minute chat about whether any of your portfolio companies are hiring ML or AI engineers? I'm available to start Jan 10 on OPT, without immediate sponsorship."
+ask_nontech_recruiter = "Do you place ML or data roles? If not, could you point me to the recruiter who does? I'm available to start Jan 10 on OPT, without immediate sponsorship."
+closing = "Resume attached.\n\nThanks,\nYou"
+subject_rule = "short and specific to the company or role, no clickbait"
+
+[llm]
+provider = "gemini"
+model_env = "GEMINI_MODEL"      # the model name is read from this environment variable
+key_env = "GEMINI_API_KEY"
+temperature = 0.4
+max_rewrites = 2

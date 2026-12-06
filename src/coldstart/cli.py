@@ -13,6 +13,11 @@
   coldstart followups [--dry-run] [--limit N] [--now ISO]
   coldstart report
   coldstart schedule install|uninstall
+  coldstart queue add --csv FILE
+  coldstart compose <lead_id|--all-verified> [--dry-run]
+  coldstart outbox [--status S] | outbox show <draft_id>
+  coldstart send-new [--dry-run] [--limit N] [--now ISO]
+  coldstart run [--dry-run] [--limit N] [--now ISO]
 
 DB path: data/coldstart.db, or $COLDSTART_DB.
 """
@@ -206,27 +211,177 @@ def _load_cfg():
     return config.load()
 
 
-def cmd_followups(a, conn):
-    from .config import ConfigError
-    from .followup.run import FollowupRun
+def _gmail_factory(cfg, dry_run):
     from .gmail.client import GmailClient
-    try:
-        cfg = _load_cfg()
-    except ConfigError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 2
 
     def factory(mb):
         creds = gauth.load_credentials(mb)
-        if mb == cfg["sender"]["mailbox"] and cfg["sender"]["mode"] == "draft" and not a.dry_run:
+        if mb == cfg["sender"]["mailbox"] and cfg["sender"]["mode"] == "draft" and not dry_run:
             gauth.require_scope(creds, gauth.COMPOSE, mb, "draft mode")
         return GmailClient(creds, mb)
+    return factory
 
+
+def _cfg_or_exit():
+    from .config import ConfigError
+    try:
+        return _load_cfg()
+    except ConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return None
+
+
+def _sender_address(conn, cfg, gmail):
+    row = conn.execute("SELECT address FROM mailboxes WHERE name=?", (cfg["sender"]["mailbox"],)).fetchone()
+    return row["address"] if row and row["address"] else gmail.profile()["emailAddress"]
+
+
+def cmd_followups(a, conn):
+    from .followup.run import FollowupRun
+    if (cfg := _cfg_or_exit()) is None:
+        return 2
     now = datetime.fromisoformat(a.now) if a.now else None
     boxes = [m for m in gauth.MAILBOXES if gauth.is_authorized(m)]
-    report = FollowupRun(conn, cfg, gmail_factory=factory, mailboxes=boxes, now=now, dry_run=a.dry_run,
-                         limit=a.limit, logs_dir=str(LOGS), bounced_path=a.bounced).run()
+    report = FollowupRun(conn, cfg, gmail_factory=_gmail_factory(cfg, a.dry_run), mailboxes=boxes, now=now,
+                         dry_run=a.dry_run, limit=a.limit, logs_dir=str(LOGS), bounced_path=a.bounced).run()
     return 1 if report.errors else 0
+
+
+def cmd_send_new(a, conn):
+    from .writer.send_new import SendNewRun
+    if (cfg := _cfg_or_exit()) is None:
+        return 2
+    gmail = _gmail_factory(cfg, a.dry_run)(cfg["sender"]["mailbox"])
+    now = datetime.fromisoformat(a.now) if a.now else None
+    report = SendNewRun(conn, cfg, gmail=gmail, address=_sender_address(conn, cfg, gmail), now=now,
+                        dry_run=a.dry_run, limit=a.limit, logs_dir=str(LOGS)).run()
+    return 1 if report.errors else 0
+
+
+def cmd_run(a, conn):
+    """sync -> follow-ups -> new emails, one combined report (what the schedule runs)."""
+    from .followup.run import FollowupRun
+    from .reporting import publish
+    from .writer.send_new import SendNewRun
+    if (cfg := _cfg_or_exit()) is None:
+        return 2
+    now = datetime.fromisoformat(a.now) if a.now else None
+    boxes = [m for m in gauth.MAILBOXES if gauth.is_authorized(m)]
+    fu = FollowupRun(conn, cfg, gmail_factory=_gmail_factory(cfg, a.dry_run), mailboxes=boxes, now=now,
+                     dry_run=a.dry_run, limit=a.limit, logs_dir=str(LOGS), bounced_path=a.bounced)
+    fu_report = fu.run(publish_report=False)
+    if fu.gmail is None:   # sender mailbox unavailable: log what happened, send nothing new
+        if not a.dry_run:
+            publish(fu_report.markdown(), title="Coldstart run", today=fu.today, logs_dir=LOGS)
+        return 1
+    new = SendNewRun(conn, cfg, gmail=fu.gmail, address=fu.address, now=fu.now, dry_run=a.dry_run,
+                     limit=a.limit, pacer=fu.pacer, logs_dir=str(LOGS))
+    new_report = new.run(publish_report=False)
+    if not a.dry_run:
+        publish(fu_report.markdown() + "\n" + new_report.markdown(), title="Coldstart run", today=fu.today,
+                logs_dir=LOGS, gmail=fu.gmail, address=fu.address, email=cfg["sender"]["mode"] == "send",
+                active=fu_report.active or new_report.active)
+    return 1 if fu_report.errors or new_report.errors else 0
+
+
+def cmd_queue(a, conn):
+    from . import queue
+    if (cfg := _cfg_or_exit()) is None:
+        return 2
+    results = queue.add_csv(conn, cfg, a.csv, suppress_path=a.bounced)
+    for r in results:
+        if r.ok:
+            print(f"added   row {r.row}: {r.company} <{r.email}> -> lead #{r.lead_id} (verified)")
+        else:
+            print(f"refused row {r.row}: {r.company or '?'} <{r.email or '?'}>: {r.reason}")
+    ok = sum(r.ok for r in results)
+    print(f"{ok} added, {len(results) - ok} refused")
+    return 0
+
+
+def _print_attempt(a, out=print):
+    v = a.verdict
+    out(f"  attempt {a.number}: {a.status.upper()}" + (f" (draft #{a.draft_id})" if a.draft_id else ""))
+    if a.body:
+        out(f"  Subject: {a.subject}   [{len(a.body.split())} words, middle {len(a.middle.split())}, link {a.link_choice}]")
+        out("    " + a.body.replace("\n", "\n    "))
+    j = (v.judge or {}) if v else {}
+    if "honesty" in j:
+        for k in ("honesty", "specificity", "tone"):
+            out(f"  judge {k:11} {j[k]['score']}/5  {j[k].get('reason', '')}")
+        if j.get("unsupported_statements"):
+            out(f"  judge unsupported: {j['unsupported_statements']}")
+    claims = a.output.get("aryan_claims", []) + a.output.get("company_claims", [])
+    for c in claims:
+        out(f"  claim: {c.get('text')!r} <- {c.get('fact_id') or 'quote: ' + repr(c.get('source_quote'))}")
+    for x in a.violations:
+        out(f"  ✗ {x}")
+    if a.status == "approved":
+        out("  ✓ rules, grounding and judge all pass")
+
+
+def cmd_compose(a, conn):
+    from .writer import llm, write
+    if (cfg := _cfg_or_exit()) is None:
+        return 2
+    try:
+        model = llm.from_config(cfg)
+    except llm.LLMError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if a.all_verified:
+        leads = write.leads_to_write(conn)
+    elif a.lead_id is not None:
+        row = write.lead_row(conn, a.lead_id)
+        if row is None or row["origin"] != "cold" or row["state"] != "verified":
+            print(f"error: lead {a.lead_id} is not a cold lead in state verified", file=sys.stderr)
+            return 1
+        leads = [row]
+    else:
+        print("error: give a lead id or --all-verified", file=sys.stderr)
+        return 2
+    if not leads:
+        print("nothing to write: no verified cold leads without a draft")
+    approved = 0
+    for lead in leads:
+        print(f"== lead #{lead['id']} {lead['company']} <{lead['email']}> ({lead['recipient_kind']})"
+              + ("  [dry run: drafts not stored]" if a.dry_run else ""))
+        result = write.write_lead(conn, cfg, lead, model, store=not a.dry_run)
+        for att in result.attempts:
+            _print_attempt(att)
+        approved += result.approved
+        print()
+    print(f"{approved} approved, {len(leads) - approved} rejected")
+    return 0
+
+
+def cmd_outbox(a, conn):
+    if a.action == "show":
+        if a.draft_id is None:
+            print("error: outbox show <draft_id>", file=sys.stderr)
+            return 2
+        d = conn.execute("""SELECT d.*, l.company, c.email FROM drafts d JOIN leads l ON l.id = d.lead_id
+                            JOIN contacts c ON c.id = l.contact_id WHERE d.id = ?""", (a.draft_id,)).fetchone()
+        if d is None:
+            print(f"error: no draft {a.draft_id}", file=sys.stderr)
+            return 1
+        print(f"draft #{d['id']} lead #{d['lead_id']} {d['company']} <{d['email']}> attempt {d['attempt']}: "
+              f"{d['status']}  ({d['created_at']})")
+        print(f"Subject: {d['subject']}\n\n{d['body']}\n")
+        print(f"middle: {d['middle']!r}\nlink: {d['link_choice']}")
+        for label, col in (("claims", "claims_json"), ("rules", "lint_json"), ("grounding", "grounding_json"),
+                           ("judge", "judge_json")):
+            print(f"\n{label}:\n{json.dumps(json.loads(d[col] or 'null'), indent=2, ensure_ascii=False)}")
+        if d["sent_message_id"]:
+            print(f"\nsent as Gmail message {d['sent_message_id']}")
+        return 0
+    q = """SELECT d.id, d.lead_id, d.attempt, d.status, d.subject, d.created_at, l.company FROM drafts d
+           JOIN leads l ON l.id = d.lead_id"""
+    args = ()
+    if a.status:
+        q, args = q + " WHERE d.status = ?", (a.status,)
+    _table(conn.execute(q + " ORDER BY d.id", args).fetchall(),
+           ["id", "lead_id", "company", "attempt", "status", "subject", "created_at"])
 
 
 def cmd_report(a, conn):
@@ -316,10 +471,41 @@ def build_parser():
     fu.add_argument("--bounced", default=str(BOUNCED_TXT))
     fu.set_defaults(fn=cmd_followups)
 
-    rp = sub.add_parser("report", help="show what the last follow-up run did")
+    sn = sub.add_parser("send-new", help="send approved first emails as new threads")
+    sn.add_argument("--dry-run", action="store_true", help="print every planned email; send and write nothing")
+    sn.add_argument("--limit", type=int)
+    sn.add_argument("--now", help="pretend it is this ISO time (Pacific if no offset)")
+    sn.set_defaults(fn=cmd_send_new)
+
+    rn = sub.add_parser("run", help="sync, follow-ups, then new emails: one scheduled run")
+    rn.add_argument("--dry-run", action="store_true")
+    rn.add_argument("--limit", type=int)
+    rn.add_argument("--now")
+    rn.add_argument("--bounced", default=str(BOUNCED_TXT))
+    rn.set_defaults(fn=cmd_run)
+
+    qu = sub.add_parser("queue", help="add Apollo leads for first emails")
+    qu.add_argument("action", choices=["add"])
+    qu.add_argument("--csv", required=True)
+    qu.add_argument("--bounced", default=str(BOUNCED_TXT))
+    qu.set_defaults(fn=cmd_queue)
+
+    co = sub.add_parser("compose", help="write + critique first emails and store them in the outbox")
+    co.add_argument("lead_id", nargs="?", type=int)
+    co.add_argument("--all-verified", action="store_true")
+    co.add_argument("--dry-run", action="store_true", help="write and critique, but don't store drafts")
+    co.set_defaults(fn=cmd_compose)
+
+    ob = sub.add_parser("outbox", help="list drafts, or `outbox show <id>`")
+    ob.add_argument("action", nargs="?", choices=["list", "show"], default="list")
+    ob.add_argument("draft_id", nargs="?", type=int)
+    ob.add_argument("--status", choices=["pending", "approved", "rejected", "sent"])
+    ob.set_defaults(fn=cmd_outbox)
+
+    rp = sub.add_parser("report", help="show what the last run did")
     rp.set_defaults(fn=cmd_report)
 
-    sc = sub.add_parser("schedule", help="install/uninstall the launchd agent for weekday follow-up runs")
+    sc = sub.add_parser("schedule", help="install/uninstall the launchd agent for weekday `coldstart run`s")
     sc.add_argument("action", choices=["install", "uninstall"])
     sc.set_defaults(fn=cmd_schedule)
     return p

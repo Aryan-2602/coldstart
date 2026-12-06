@@ -1,4 +1,4 @@
--- Coldstart leads store: the full current schema (user_version 2), used for fresh DBs.
+-- Coldstart leads store: the full current schema (user_version 3), used for fresh DBs.
 -- Existing DBs are upgraded by the versioned migrations in db.py. Keep both in sync.
 -- Apply with foreign_keys ON (db.connect does this).
 PRAGMA foreign_keys = ON;
@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS contacts (
     trust        TEXT NOT NULL DEFAULT 'genuine'
                  CHECK (trust IN ('genuine', 'verify', 'fishy', 'agency')),
     verified_via TEXT CHECK (verified_via IN ('checker', 'inbound', 'manual')),
-    verified_at  TEXT
+    verified_at  TEXT,
+    first_name   TEXT
 );
 
 CREATE TABLE IF NOT EXISTS leads (
@@ -24,6 +25,8 @@ CREATE TABLE IF NOT EXISTS leads (
     mailbox          TEXT NOT NULL CHECK (mailbox IN ('personal', 'usc')),
     thread_ref       TEXT,          -- Gmail thread id, e.g. 1882248024732662616 or r-680...
     gmail_thread_id  TEXT,          -- Gmail API (hex) thread id, resolved by `coldstart sync`
+    recipient_kind   TEXT,          -- engineer | recruiter | vc | nontech_recruiter (first emails)
+    company_context  TEXT,          -- what they build / hire for, quoted by the writer
     state            TEXT NOT NULL, -- valid values live in states.py
     next_action_at   TEXT,          -- ISO date; when Aryan must act next
     last_activity_at TEXT,
@@ -45,6 +48,25 @@ CREATE TABLE IF NOT EXISTS events (
     gmail_message_id TEXT UNIQUE   -- never record the same Gmail message twice
 );
 
+CREATE TABLE IF NOT EXISTS drafts (
+    id              INTEGER PRIMARY KEY,
+    lead_id         INTEGER NOT NULL REFERENCES leads(id),
+    attempt         INTEGER NOT NULL,
+    subject         TEXT,
+    body            TEXT,
+    middle          TEXT,
+    link_choice     TEXT,
+    claims_json     TEXT,
+    lint_json       TEXT,
+    grounding_json  TEXT,
+    judge_json      TEXT,
+    status          TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'sent')),
+    created_at      TEXT NOT NULL,
+    sent_message_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_drafts_lead ON drafts(lead_id, status);
+
+-- outbox of written first emails; every writer attempt is a row
 CREATE TABLE IF NOT EXISTS mailboxes (
     name         TEXT PRIMARY KEY CHECK (name IN ('personal', 'usc')),
     address      TEXT,

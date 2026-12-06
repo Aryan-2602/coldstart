@@ -26,11 +26,15 @@ def word_count(text):
     return len(text.split())
 
 
-def lint(text, cfg):
+def lint(text, cfg, *, min_words=None, max_words=None, number_exempt=()):
+    """min_words/max_words default to cfg["followup"]. Substrings in number_exempt (fixed lines
+    written by code, e.g. "15-minute" in the ask) are removed before digit groups are counted;
+    every other rule still applies to them."""
     style, fu = cfg.get("style", {}), cfg.get("followup", {})
     out = []
     n = word_count(text)
-    lo, hi = fu.get("min_words"), fu.get("max_words")
+    lo = fu.get("min_words") if min_words is None else min_words
+    hi = fu.get("max_words") if max_words is None else max_words
     if lo is not None and n < lo:
         out.append(Violation("too_short", f"{n} words < {lo}"))
     if hi is not None and n > hi:
@@ -42,7 +46,10 @@ def lint(text, cfg):
     for phrase in style.get("banned_phrases", []):
         if phrase.lower() in low:
             out.append(Violation("banned_phrase", phrase))
-    nums = DIGITS_RE.findall(text)
+    counted = text
+    for fixed in number_exempt:
+        counted = counted.replace(fixed, " ")
+    nums = DIGITS_RE.findall(counted)
     cap = style.get("max_numbers")
     if cap is not None and len(nums) > cap:
         out.append(Violation("too_many_numbers", f"{len(nums)} > {cap}: {', '.join(nums)}"))

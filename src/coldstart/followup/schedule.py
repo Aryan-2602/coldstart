@@ -1,4 +1,4 @@
-"""launchd agent that runs `coldstart followups` on the configured weekday hours (macOS)."""
+"""launchd agent that runs `coldstart run` (sync, follow-ups, new emails) on the configured weekday hours (macOS)."""
 import os
 import plistlib
 import subprocess
@@ -22,7 +22,7 @@ def build_plist(cfg, workdir, python=sys.executable):
     logs = Path(workdir) / "data" / "logs"
     return {
         "Label": LABEL,
-        "ProgramArguments": [python, "-m", "coldstart.cli", "followups"],
+        "ProgramArguments": [python, "-m", "coldstart.cli", "run"],
         "WorkingDirectory": str(workdir),
         "StartCalendarInterval": intervals,
         "StandardOutPath": str(logs / "launchd.out.log"),

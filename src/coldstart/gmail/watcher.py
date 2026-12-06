@@ -87,7 +87,7 @@ def failed_recipients(msg):
         if to:
             tos += [a for _, a in getaddresses([to])]
     tos += re.findall(r"^To:\s*(.+)$", text, re.M)   # text/rfc822-headers bodies
-    return _clean(a for _, a in getaddresses(tos)) if tos else []
+    return _clean(a for t in tos for _, a in getaddresses([t]))   # per item: 3.13+ is strict
 
 
 def _clean(addrs):

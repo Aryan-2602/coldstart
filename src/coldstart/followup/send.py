@@ -56,11 +56,39 @@ def encode(msg):
 
 
 def deliver(gmail, msg, thread_id, mode):
-    """Send or draft; returns the Gmail message id."""
+    """Send or draft. Returns {"id": message id, "threadId": thread id or None}."""
     raw = encode(msg)
     if mode == "draft":
         r = gmail.create_draft(raw, thread_id)
-        return r.get("message", {}).get("id") or r.get("id")
+        m = r.get("message", {})
+        return {"id": m.get("id") or r.get("id"), "threadId": m.get("threadId") or thread_id}
     if mode == "send":
-        return gmail.send_message(raw, thread_id)["id"]
+        r = gmail.send_message(raw, thread_id)
+        return {"id": r["id"], "threadId": r.get("threadId") or thread_id}
     raise ValueError(f"unknown mode {mode!r}")
+
+
+class Pacer:
+    """Random [min_gap, max_gap] pause before every delivery attempt except the first one this
+    Pacer makes, and up to max_retries retries. Shared by follow-ups and new emails, so one
+    `coldstart run` keeps the gaps across both."""
+
+    def __init__(self, cfg, sleep, rand):
+        p = cfg["pacing"]
+        self.attempts = 1 + p["max_retries"]
+        self.gap = (p["min_gap_seconds"], p["max_gap_seconds"])
+        self.sleep, self.rand = sleep, rand
+        self.started = False
+
+    def deliver(self, gmail, msg, thread_id, mode):
+        """(response, None) on success, (None, last exception) after all attempts fail."""
+        err = None
+        for _ in range(self.attempts):
+            if self.started:
+                self.sleep(self.rand(*self.gap))
+            self.started = True
+            try:
+                return deliver(gmail, msg, thread_id, mode), None
+            except Exception as e:     # retry, then the caller logs and moves on
+                err = e
+        return None, err

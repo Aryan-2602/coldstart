@@ -280,7 +280,7 @@ def test_report_saved_and_emailed_to_self(conn, cfg, tmp_path):
 
 def test_launchd_plist_weekday_hours(cfg):
     p = schedule.build_plist(cfg, "/repo", python="/repo/.venv/bin/python")
-    assert p["ProgramArguments"] == ["/repo/.venv/bin/python", "-m", "coldstart.cli", "followups"]
+    assert p["ProgramArguments"] == ["/repo/.venv/bin/python", "-m", "coldstart.cli", "run"]
     assert len(p["StartCalendarInterval"]) == 15
     assert {"Weekday": 1, "Hour": 6, "Minute": 5} in p["StartCalendarInterval"]
     assert p["StandardOutPath"] == "/repo/data/logs/launchd.out.log"

@@ -15,7 +15,7 @@ gate before anything is sent.
 | 2 | **Store** — SQLite leads/contacts/events, state machine (`new → verified → sent → followup_1 → followup_2 → replied / bounced / no_reply`, plus warm states), send gate enforced by trigger, tracker importers, `coldstart` CLI | ✅ v0 |
 | 3 | **Inbox watcher** — read-only Gmail sync: thread id resolution, bounce (DSN) and reply / auto-reply detection, dry run by default | ✅ v0 |
 | 4 | **Follow-up sender** — one in-thread nudge 7+ days after a cold email (resume attached), fresh-thread check before every send, lint-gated template text, paced sends, daily report, launchd schedule | ✅ v0 |
-| 5 | **Mail standards + writer/critic** — `style.yaml` rubric, LLM writer, LLM judge | ⏳ |
+| 5 | **First-email writer + critic + sender** — code writes the fixed lines, an LLM writes only a cited middle, a rules → grounding → LLM-judge critic with up to 2 rewrites, Apollo intake, capped and de-duplicated sending | ✅ v0 |
 | 6 | **Resume tailor** — selection from a verified bullet bank, never generation | ⏳ |
 | 7 | **Sourcer + enricher** — HN Who's Hiring, Ashby/Greenhouse/Lever, contact lookup | ⏳ |
 | 8 | **Orchestration** — LangGraph graph with an approval interrupt | ⏳ |
@@ -24,7 +24,7 @@ gate before anything is sent.
 ## Quickstart
 
 ```bash
-pip install -e ".[dev,dns,gmail]"
+pip install -e ".[dev,dns,gmail,llm]"
 coldstart-verify careers@buildq.ai jane@gmial.com --suppress data/bounced.txt --sent data/sent.txt
 
 coldstart db init                  # data/coldstart.db (or $COLDSTART_DB)
@@ -44,6 +44,11 @@ cp config/outreach.example.toml config/outreach.toml   # then fill it in (git-ig
 coldstart followups --dry-run      # sync, then print every follow-up it would send
 coldstart followups                # one real run (what the schedule runs)
 coldstart report                   # what the last run did
+coldstart queue add --csv leads.csv           # Apollo export -> verified cold leads (or refusals)
+coldstart compose --all-verified               # write + critique first emails into the outbox
+coldstart outbox --status approved             # list drafts; `outbox show <id>` for every check
+coldstart send-new --dry-run                   # print what would go out
+coldstart run                                  # sync -> follow-ups -> new emails (what the schedule runs)
 coldstart schedule install         # launchd: weekdays at run_hours:run_minute (uninstall to stop)
 pytest
 ```
@@ -78,6 +83,48 @@ leads bounced from mailer-daemon/postmaster notices (and adds them to `data/boun
 cold leads move to `replied`, warm ones to `your_move`, both due today. Out-of-office replies are recorded as
 events only. Each Gmail message is recorded at most once. `--classify` asks Gemini (`GEMINI_API_KEY`,
 `GEMINI_MODEL`) to tag replies as interview/rejection/question/other; if that fails, the sync carries on.
+
+## How a first email is written and checked (component 5)
+
+The rule: **code writes every line that can be fixed; the model writes only what has to be specific,
+and has to show its sources.**
+
+```
+Hi Jo,                                          <- code: first name, or "Hi Acme team," for careers@/jobs@/...
+
+I'm finishing my MS in Data Science at USC.     <- code: opener
+  + 1-3 sentences tying a fact to the company   <- LLM: the "middle", the only free text
+
+Code's here if useful: github.com/...           <- code: link picked by recipient kind + company tags
+
+Would you be open to a quick 15-minute chat?... <- code: ask for engineer/recruiter, VC, or non-tech recruiter
+
+Resume attached. Thanks, Aryan                  <- code: closing
+```
+
+1. **Intake.** `coldstart queue add` accepts an Apollo export only where Apollo marked the address `verified`,
+   the component 1 checker says SEND, no exclusion rule matches, the person isn't already in the DB
+   (dot-insensitive), and nobody at the company was emailed in the last 14 days.
+2. **Write.** The model gets the company's own text (`company_context`), the recipient's title, and Aryan's
+   facts numbered F1..Fn. It returns JSON: a subject, the middle, and **citations** for every claim:
+   `{text, fact_id}` for each statement about Aryan, `{text, source_quote}` for each statement about the company.
+3. **Critique.** Three layers, all violations collected:
+   - *Rules* (`style/lint.py`): body 50–90 words, middle ≤ 40, no em dash or "!", no banned phrases, at most one
+     number in the text the model wrote (the fixed lines' "15-minute" and "Jan 10" are exempt).
+   - *Grounding* (deterministic, no model): cited facts exist; each claim really appears in the middle; every
+     number in the middle appears in a cited fact (cite "2x memory" from F2, and "3x" fails); every company quote
+     is verbatim in `company_context`; no uncited first-person or experiential line. A sentence like *"The hard
+     part was always getting the agent to show its evidence."* sounds human and is exactly what gets rejected:
+     it claims an experience that isn't in the facts.
+   - *Judge* (a second, separate model call): honesty, specificity, tone scored 1–5 with reasons, plus a list of
+     unsupported statements. It passes only at honesty 5, specificity ≥ 4, tone ≥ 4 and nothing flagged. If the
+     judge call fails, the email fails.
+4. **Rewrite.** The violations go back to the writer verbatim, up to two rewrites. Every attempt is stored in the
+   outbox (`coldstart outbox show <id>` shows each check). A draft that still fails is `rejected` and is never sent.
+5. **Send.** `send-new` re-checks before each email: deliverability (≥ 2 bounces in 3 days caps the day at 10),
+   daily and per-run caps, Gmail sent mail and the DB for duplicates (dot-insensitive), company cooldown, and the
+   DB's verified-contact gate. The email goes out as a new thread with the resume, 60–90 s apart; the lead becomes
+   `sent` with a follow-up due in 7 days, so component 4 picks it up without any hand-off.
 
 ## Follow-ups (component 4)
 

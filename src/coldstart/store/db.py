@@ -23,8 +23,16 @@ def _v2_gmail(conn):
         address TEXT, last_sync_at TEXT, history_id TEXT)""")
 
 
+def _v3_writer(conn):
+    """Component 5: outbox of written first emails, recipient kind and company context on leads."""
+    conn.execute("ALTER TABLE leads ADD COLUMN recipient_kind TEXT")
+    conn.execute("ALTER TABLE leads ADD COLUMN company_context TEXT")
+    conn.execute("ALTER TABLE contacts ADD COLUMN first_name TEXT")
+    # the drafts table and its index come from schema.sql, which init_db re-applies afterwards
+
+
 # version -> migration that brings the DB from version-1 to version
-MIGRATIONS = {2: _v2_gmail}
+MIGRATIONS = {2: _v2_gmail, 3: _v3_writer}
 LATEST = max(MIGRATIONS)
 
 
