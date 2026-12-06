@@ -593,7 +593,7 @@ def _resume_render_base(a, conn, cfg, rc):
         return 1
     V.store_base_check(conn, template_doc_id=rc["template_doc_id"], original_sha256=B.sha256_file(original),
                        doc_id=doc_id, path=out, problems=problems)
-    print(f"copied the template unchanged -> https://docs.google.com/document/d/{doc_id}/edit")
+    print(f"copied the template (content unchanged) -> https://docs.google.com/document/d/{doc_id}/edit")
     print(f"exported {out}")
     if Path(rc["bank_path"]).exists():
         layout = gdocs.map_layout(client.get(doc_id), B.load(rc["bank_path"]))

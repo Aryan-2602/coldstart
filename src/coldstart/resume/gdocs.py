@@ -433,6 +433,43 @@ def build_requests(layout, bank, sel):
     return [r for o in ops for r in o.requests]
 
 
+# ---- stray fonts ---------------------------------------------------------------------------
+
+def _family(style):
+    return (style.get("weightedFontFamily") or {}).get("fontFamily")       # None = inherited
+
+
+def template_fonts(doc):
+    """Font families the template's visible text uses (None = the inherited default). A family that
+    only ever styles whitespace (the template's own Calibri newline after "PROJECTS") is not in it."""
+    return {_family(r.style) for p in paragraphs(doc) for r in p.runs if r.text.strip()}
+
+
+def stray_font_requests(doc, fonts):
+    """Re-style every run whose font family isn't in `fonts` with the family of the nearest run before
+    it that is (whitespace runs included; the text and size are untouched). [] when clean."""
+    reqs, last_ok = [], None
+    runs = [r for p in paragraphs(doc) for r in p.runs]
+    first_ok = next((_family(r.style) for r in runs if _family(r.style) in fonts), None)
+    for r in runs:
+        fam = _family(r.style)
+        if fam in fonts:
+            last_ok = fam
+            continue
+        good = last_ok if last_ok is not None or None in fonts else first_ok
+        ts = {} if good is None else {"weightedFontFamily": {"fontFamily": good}}
+        reqs.append({"updateTextStyle": {"range": _range(r.start, r.end), "textStyle": ts,
+                                         "fields": "weightedFontFamily"}})
+    return reqs
+
+
+def clean_stray_fonts(g, doc_id, fonts):
+    reqs = stray_font_requests(g.get(doc_id), fonts)
+    if reqs:
+        g.batch_update(doc_id, reqs)
+    return len(reqs)
+
+
 # ---- render ------------------------------------------------------------------------------
 
 def pages(pdf_bytes):
@@ -500,6 +537,7 @@ def render(client, rc, bank, sel, *, company, day, out_path, original_pdf, max_d
     g = Guarded(client, rc["template_doc_id"])
     folder = g.folder(rc["out_folder_name"])
     sel = json.loads(json.dumps(sel))
+    fonts = template_fonts(g.get(g.template_id))           # read-only
     dropped, dropped_skills = [], []
     wraps = wraps or skill_line_wraps
     while True:
@@ -512,6 +550,7 @@ def render(client, rc, bank, sel, *, company, day, out_path, original_pdf, max_d
         reqs = build_requests(layout, bank, sel)
         if reqs:
             g.batch_update(doc_id, reqs)
+        clean_stray_fonts(g, doc_id, fonts)
         pdf = g.export_pdf(doc_id)
         # a skills line that wraps loses its least relevant skill first, before any bullet goes
         wrapped = wraps(pdf, SK.lines(bank, sel["skills"]))
@@ -544,11 +583,14 @@ def render(client, rc, bank, sel, *, company, day, out_path, original_pdf, max_d
 
 
 def render_base(client, rc, *, day, out_path, original_pdf, fidelity=FID.check):
-    """Copy the template with NO changes, export it, compare with the original (strict)."""
+    """Copy the template with NO content changes (only the stray-font cleanup every render gets),
+    export it, compare with the original (strict)."""
     from pathlib import Path
     g = Guarded(client, rc["template_doc_id"])
     folder = g.folder(rc["out_folder_name"])
+    fonts = template_fonts(g.get(g.template_id))
     doc_id = g.copy(g.template_id, f"Resume – base check – {day.isoformat()}", folder)
+    clean_stray_fonts(g, doc_id, fonts)
     pdf = g.export_pdf(doc_id)
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     Path(out_path).write_bytes(pdf)

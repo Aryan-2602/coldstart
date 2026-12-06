@@ -8,8 +8,10 @@ Compared with pdfplumber, tolerance TOL = 0.5pt:
     The left edge likewise follows content when the original itself is uneven (one bullet sitting
     3pt left of the others): a tailored resume that leaves that bullet out may have its left edge at
     another line start the original has, never left of the original's and never anywhere new.
-  - fonts and sizes: every (font, size) pair used must be one the original uses, and the set of
-    font names must be the same (strict: the set of pairs is the same). Subset prefixes
+  - fonts and sizes: EVERY character, whitespace included, must be in a (font, size) the original
+    uses for a font that the original's visible text uses (the original's lone Calibri space doesn't
+    make Calibri allowed); the set of font names must be the same (strict: the visible text's set of
+    pairs is the same). Subset prefixes
     ("ABCDEF+TimesNewRomanPSMT") are ignored: Google picks new ones on every export.
   - median line pitch (distance between consecutive text baselines)
 Any difference fails the version: it is stored as rejected and never attached.
@@ -29,9 +31,10 @@ class Profile:
     top: float
     right: float
     bottom: float
-    fonts: set = field(default_factory=set)            # {(font, size)}
+    fonts: set = field(default_factory=set)            # {(font, size)} of visible characters
     pitch: float = 0.0
     line_starts: set = field(default_factory=set)      # x0 of each text line
+    all_fonts: set = field(default_factory=set)        # {(font, size)} of every character, whitespace included
 
     @property
     def font_names(self):
@@ -50,7 +53,8 @@ def profile(pdf):
     src = io.BytesIO(pdf) if isinstance(pdf, (bytes, bytearray)) else str(pdf)
     with pdfplumber.open(src) as doc:
         page = doc.pages[0]
-        chars = [c for c in page.chars if c["text"].strip()]
+        every = list(page.chars)
+        chars = [c for c in every if c["text"].strip()]
         ink = [(c["x0"], c["top"], c["x1"], c["bottom"]) for c in chars]
         w, h = float(page.width), float(page.height)
         ink += [(o["x0"], o["top"], o["x1"], o["bottom"]) for o in list(page.lines) + list(page.rects)
@@ -71,6 +75,7 @@ def profile(pdf):
                        left=min(i[0] for i in ink), top=min(i[1] for i in ink),
                        right=max(i[2] for i in ink), bottom=max(i[3] for i in ink),
                        fonts={(_font(c["fontname"]), round(float(c["size"]), 2)) for c in chars},
+                       all_fonts={(_font(c["fontname"]), round(float(c["size"]), 2)) for c in every},
                        pitch=statistics.median(gaps) if gaps else 0.0,
                        line_starts={round(x, 1) for x in starts.values()})
 
@@ -97,12 +102,15 @@ def compare(original, rendered, *, strict=False):
         out.append(f"bottom edge: {r.bottom:.2f} is below the original's {o.bottom:.2f}")
     eq("median line pitch", o.pitch, r.pitch)
 
-    def known(f, s):
-        return any(f == of and abs(s - os_) <= TOL for of, os_ in o.fonts)
+    allowed = {(f, s) for f, s in (o.all_fonts or o.fonts) if f in o.font_names}
 
-    for f, s in sorted(r.fonts):
+    def known(f, s):
+        return any(f == of and abs(s - os_) <= TOL for of, os_ in allowed)
+
+    for f, s in sorted(r.all_fonts or r.fonts):
         if not known(f, s):
-            out.append(f"font {f} {s}pt is not used in the original")
+            ws = (f, s) not in r.fonts
+            out.append(f"font {f} {s}pt is not used in the original" + (" (on whitespace)" if ws else ""))
     if r.font_names != o.font_names:
         missing = sorted(o.font_names - r.font_names)
         if missing:

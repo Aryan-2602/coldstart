@@ -475,3 +475,50 @@ def test_critic_checks_markup_and_ignores_urls_for_numbers(cfg):
     assert [v.rule for v in T.rewrite_violations("a1", A1, bolder, vocab)] == ["bold_not_in_original"]
     linked = "Reduced latency by **23%** using [Dialogflow](https://evil.example) ([GitHub](https://gh/a))"
     assert [v.rule for v in T.rewrite_violations("a1", A1, linked, vocab)] == ["link_not_in_original"]
+
+
+# ---- stray fonts (the template's own Calibri newline after "PROJECTS") ------------------------
+
+CALIBRI = {"weightedFontFamily": {"fontFamily": "Calibri", "weight": 400}, "fontSize": {"magnitude": 8, "unit": "PT"}}
+
+
+def stray_google(**kw):
+    g = FakeGoogle(**kw)
+    doc = g.docs[TEMPLATE]
+    i = next(k for k, ch in enumerate(doc.chars) if ch["c"] == "\n" and "".join(
+        c["c"] for c in doc.chars[k - 8:k]) == "PROJECTS")
+    doc.chars[i]["style"] = copy.deepcopy(CALIBRI)
+    return g
+
+
+def families(doc):
+    return {(ch["style"].get("weightedFontFamily") or {}).get("fontFamily") for ch in doc.chars}
+
+
+def test_stray_calibri_run_is_restyled_after_every_render(cfg, tmp_path):
+    g = stray_google()
+    assert "Calibri" in families(g.docs[TEMPLATE])
+    assert G.template_fonts(g.docs[TEMPLATE].to_json()) == {"Times New Roman"}
+    res = run(cfg, tmp_path, g, selection(cfg, title_choice={"acme": "ML Engineer", "beta": "ML Engineer"}))
+    assert families(g.docs[res.doc_id]) == {"Times New Roman"}
+    assert "Calibri" in families(g.docs[TEMPLATE])                 # the template itself is never written
+    assert not [c for c in g.calls if c[0] in WRITES and c[1] == TEMPLATE]
+    sizes = {ch["style"]["fontSize"]["magnitude"] for ch in g.docs[res.doc_id].chars}
+    assert 8 in sizes                                              # only the family changes, not the size
+
+
+def test_render_base_cleans_the_stray_run_too(cfg, tmp_path):
+    g = stray_google()
+    G.render_base(g, cfg["resume"], day=__import__("datetime").date(2026, 12, 9), out_path=tmp_path / "b.pdf",
+                  original_pdf=None, fidelity=lambda o, p, strict: [])
+    assert families(g.docs["copy-1"]) == {"Times New Roman"}
+
+
+def test_fidelity_fails_on_a_foreign_font_on_whitespace():
+    from coldstart.resume import fidelity as F
+    tnr = {("TimesNewRomanPSMT", 10.0)}
+    o = F.Profile(612, 792, 1, 36, 30, 576, 760, tnr, 11.5, {36.0}, tnr | {("Calibri", 8.0)})
+    r = F.Profile(612, 792, 1, 36, 30, 576, 760, tnr, 11.5, {36.0}, tnr | {("Calibri", 8.0)})
+    assert F.compare(o, r) == ["font Calibri 8.0pt is not used in the original (on whitespace)"]
+    r.all_fonts = set(tnr)
+    assert F.compare(o, r) == [] and F.compare(o, r, strict=True) == []
