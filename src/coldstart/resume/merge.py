@@ -18,7 +18,8 @@ PDF; anything not in it is dropped and reported) and its bold/link markup recove
     `skill_categories` (the labels a tailored skills section may use)
 
 Existing items keep every edit (titles, levels, reviewed and its trailing note, text); an item Aryan
-excluded never comes back. Skill "names" longer than 4 words are parsing junk and are dropped.
+excluded never comes back. A PDF whose sha256 matches its last merge (bank.merged_sources) is skipped
+entirely, so anything Aryan deleted from the bank stays deleted. Skill "names" longer than 4 words are parsing junk and are dropped.
 Re-running is idempotent.
 """
 import copy
@@ -109,7 +110,7 @@ class Merger:
         self.comments = {o[1]: c for (o, k), c in (comments or {}).items() if k == "reviewed" and o}
         self.report = {"same": 0, "added_bullets": [], "added_roles": [], "added_projects": [],
                        "added_achievements": [], "added_skills": [], "conflicts": [], "titles_seen": [],
-                       "excluded": [], "conflicts_dropped": [], "junk_skills": []}
+                       "excluded": [], "conflicts_dropped": [], "junk_skills": [], "unchanged": []}
         self._stamp(main_source)
         self._drop_junk_skills()
 
@@ -278,6 +279,15 @@ class Merger:
         return self
 
 
+def sources_in(bank):
+    out = set()
+    for x in ((bank.get("experience") or []) + (bank.get("projects") or []) + (bank.get("achievements") or [])
+              + (bank.get("skills") or []) + [b for _, b in B.bullet_index(bank).values()]):
+        out.add(x.get("source"))
+        out.update(x.get("also_in") or [])
+    return out - {None}
+
+
 def is_junk_skill(name):
     """A skill "name" longer than 4 words is a parsing artefact ("proficient in relational (PostgreSQL) and NoSQL
     databases"), not a skill."""
@@ -300,7 +310,15 @@ def save_conflicts(path, conflicts):
 
 def merge_pdfs(bank, conflicts, pdfs, llm, *, main_source, out=print, comments=None):
     m = Merger(bank, conflicts, main_source, comments)
+    merged = m.bank.setdefault("merged_sources", {})
+    seen = sources_in(m.bank)
     for pdf in pdfs:
+        name, sha = Path(pdf).name, B.sha256_file(pdf)
+        if merged.get(name) == sha or (name not in merged and name in seen):
+            merged[name] = sha
+            out(f"{name}: unchanged since it was merged; skipped (anything you removed from the bank stays removed)")
+            m.report["unchanged"].append(name)
+            continue
         other, problems = extract_pdf(pdf, llm)
         out(f"{Path(pdf).name}: {len(other['experience'])} roles, {len(other['projects'])} projects, "
             f"{sum(len(s['bullets']) for s in other['experience'] + other['projects'])} bullets, "
@@ -308,6 +326,7 @@ def merge_pdfs(bank, conflicts, pdfs, llm, *, main_source, out=print, comments=N
             + (f"; dropped {len(problems)} field(s) not found verbatim in the PDF" if problems else ""))
         for p in problems:
             out(f"    dropped: {p}")
-        m.add(other, Path(pdf).name)
+        m.add(other, name)
+        merged[name] = sha
     m.clean_conflicts()
     return m

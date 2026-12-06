@@ -175,7 +175,7 @@ def test_remerge_keeps_reviews_and_notes_and_excluded_items_never_flip(tmp_path)
     again = run_merge(tmp_path, [("MLE Resume.pdf", raw())], bank=B.load(path), conflicts=m.conflicts, comments=notes)
     B.save(again.bank, path)
     assert path.read_text() == before                                   # nothing changed, notes included
-    assert again.report["added_bullets"] == [] and again.report["excluded"] == []
+    assert again.report["unchanged"] == ["MLE Resume.pdf"]
     with pytest.raises(B.BankError, match="excluded"):
         B.approve(B.load(path), [dawn["id"]], notes)
     bk = B.load(path)
@@ -221,3 +221,20 @@ def test_cli_merge_and_review(rcfg, tmp_path, monkeypatch, capsys):
     assert cli.main(["--db", str(tmp_path / "t.db"), "resume", "review"]) == 0
     out = capsys.readouterr().out
     assert "New roles (1):" in out and "Dawn Digitech" in out and "Redis" in out and "8 interns" not in out
+
+
+def test_items_deleted_from_the_bank_are_not_re_added_from_an_unchanged_pdf(tmp_path):
+    path = tmp_path / "bank.yaml"
+    m = run_merge(tmp_path, [("MLE Resume.pdf", raw())])
+    bank = m.bank
+    bank["skills"] = [s for s in bank["skills"] if s["name"] != "Redis"]          # Aryan deletes a skill
+    agie = next(e for e in bank["experience"] if e["id"] == "agie")
+    agie["bullets"] = [b for b in agie["bullets"] if B.plain(b["text"]) != NEW_AGIE]   # ... and a bullet
+    B.save(bank, path)
+    again = run_merge(tmp_path, [("MLE Resume.pdf", raw())], bank=B.load(path), comments=B.comments_of(path))
+    assert "Redis" not in [s["name"] for s in again.bank["skills"]]
+    assert NEW_AGIE not in [B.plain(b["text"]) for _, b in B.bullet_index(again.bank).values()]
+    # a CHANGED pdf is merged again (new content can arrive)
+    changed = raw(agie=(LATENCY_25, LATENCY_REWORDED, NEW_AGIE, "Wrote 2 internal RAG demos"))
+    third = run_merge(tmp_path, [("MLE Resume.pdf", changed)], bank=again.bank)
+    assert "Wrote 2 internal RAG demos" in [B.plain(b["text"]) for _, b in B.bullet_index(third.bank).values()]
