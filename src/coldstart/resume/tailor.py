@@ -324,7 +324,8 @@ def selection_checks(cfg, bank, sel, source_text, cands=None):
                                  labels=SK.allowed_labels(bank, rc.get("skill_labels")),
                                  label_cfg=rc.get("skill_label_types"))
         out += sv
-        infra = SK.infra_line_violation(section, cands, source_text, rc.get("skill_label_types"))
+        infra = SK.infra_line_violation(section, cands, source_text, rc.get("skill_label_types"),
+                                        SK.allowed_labels(bank, rc.get("skill_labels")))
         if infra:
             out.append(infra)
     return out, gaps

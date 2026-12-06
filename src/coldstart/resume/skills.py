@@ -86,14 +86,26 @@ def deployment_focused(job_text):
     return bool(DEPLOY_RE.search(job_text or ""))
 
 
-def infra_line_violation(section, cands, job_text, label_cfg=None):
-    """A deployment-focused job must have a skills line that holds cloud/infra skills (when Aryan has any)."""
-    if not deployment_focused(job_text) or not any(c.type == "data_infra" for c in cands):
+def infra_line_violation(section, cands, job_text, label_cfg=None, labels=()):
+    """A deployment-focused job must have a skills line that holds cloud/infra skills (when Aryan has any).
+    The feedback names the label to use, the line to replace and the skills to put on it."""
+    infra = [c.name for c in cands if c.type == "data_infra"]
+    if not deployment_focused(job_text) or not infra:
         return None
     if any("data_infra" in label_types(l, label_cfg) for l in section):
         return None
-    return Violation("missing_infra_line", "this job is about deploying production systems: one line must be a "
-                     "cloud/infra label (data_infra) with skills like AWS, GCP, Docker; drop the least relevant line")
+    ok = [l for l in labels if "data_infra" in label_types(l, label_cfg)]
+    label = sorted(ok, key=lambda l: 0 if "cloud" in l.lower() else 1)[0] if ok else "a data_infra label"
+    lines = list(section)
+    if len(lines) >= MAX_LINES:
+        weakest = min(lines[1:] or lines, key=lambda l: (sum(jd_match(e, job_text) for e in section[l]),
+                                                         len(section[l])))
+        keep = [l for l in lines if l != weakest] + [label]
+        how = f"use exactly these {MAX_LINES} labels: {', '.join(keep)} (replace {weakest!r})"
+    else:
+        how = f"add a {label!r} line"
+    return Violation("missing_infra_line", f"this job is about deploying production systems: {how}, with "
+                     f"cloud/infra skills from: {', '.join(infra[:12])}")
 
 
 def categories(bank):

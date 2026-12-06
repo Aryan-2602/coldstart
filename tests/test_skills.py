@@ -363,6 +363,8 @@ def test_deployment_focused_jobs_need_a_cloud_infra_line(rcfg):
     rcfg["resume"]["skill_labels"] = ["Cloud & Infra"]
     v, _ = T.selection_checks(rcfg, bank, T.normalize(good_output(skills=no_infra)), jd, cands)
     assert "missing_infra_line" in [x.rule for x in v]
+    detail = next(str(x) for x in v if x.rule == "missing_infra_line")
+    assert "add a 'Cloud & Infra' line" in detail and "AWS" in detail
     with_infra = no_infra + [item("AWS", "Cloud & Infra"), item("Docker", "Cloud & Infra")]
     v, _ = T.selection_checks(rcfg, bank, T.normalize(good_output(skills=with_infra)), jd, cands)
     assert "missing_infra_line" not in [x.rule for x in v]
