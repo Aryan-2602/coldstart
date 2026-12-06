@@ -664,8 +664,11 @@ def _resume_render_base(a, conn, cfg, rc):
                        doc_id=doc_id, path=out, problems=problems)
     print(f"copied the template (content unchanged) -> https://docs.google.com/document/d/{doc_id}/edit")
     print(f"exported {out}")
+    copy_doc = client.get(doc_id)
+    tpl = Path(out).with_name("template.json")          # the layout model calibrates against this + the export
+    tpl.write_text(json.dumps(copy_doc))
     if Path(rc["bank_path"]).exists():
-        layout = gdocs.map_layout(client.get(doc_id), B.load(rc["bank_path"]), Path(cfg["sender"]["resume_path"]).name)
+        layout = gdocs.map_layout(copy_doc, B.load(rc["bank_path"]), Path(cfg["sender"]["resume_path"]).name)
         n = sum(len(s.bullets) for s in layout.sections.values())
         print(f"mapped to the bank: {len(layout.sections)} sections, {n} bullets, {len(layout.skills)} skill lines")
         for p in layout.problems:
