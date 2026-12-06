@@ -4,29 +4,34 @@ Each PDF is extracted like the main one (LLM sorts the text; code verifies every
 PDF; anything not in it is dropped and reported) and its bold/link markup recovered. Then, per item:
 
   - same role (org match) / same project (name match): its bullets join that section's pool
-      * >= 0.7 similar with DIFFERENT numbers   -> a CONFLICT: both go to resume/conflicts.yaml and
-        neither is used until Aryan sets `chosen:` there. Never chosen automatically.
-      * >= 0.9 similar with the same numbers     -> the same bullet (the PDF goes into `also_in`)
-      * otherwise                               -> a new alternative bullet, reviewed: false
+      * >= 0.9 similar, same numbers, no contradiction -> the same bullet (the PDF goes into `also_in`)
+      * contradicts a bullet of the STANDARD resume (bank main_source) on a metric, the team or the
+        stack (contradict.py) -> kept for the record, reviewed: false,
+        "# excluded: contradicts standard resume (...)": the standard resume wins, automatically
+      * contradicts another resume's bullet that is still in play -> resume/conflicts.yaml; the new
+        one is held out until Aryan sets `chosen:` (never chosen automatically)
+      * otherwise -> a new alternative bullet, reviewed: false
     a different title for the same org is recorded in `titles_seen` for review (never auto-approved)
   - a new role / project -> added with reviewed: false (approved_titles = [official_title])
   - achievements: same rules as bullets
   - skills only on other resumes -> level: unreviewed; every resume's skills-line labels go into
     `skill_categories` (the labels a tailored skills section may use)
 
-Existing items keep every edit (titles, levels, reviewed, text). Re-running is idempotent.
+Existing items keep every edit (titles, levels, reviewed and its trailing note, text); an item Aryan
+excluded never comes back. Skill "names" longer than 4 words are parsing junk and are dropped.
+Re-running is idempotent.
 """
 import copy
 from pathlib import Path
 
 from . import bank as B
 from . import extract as X
+from . import contradict as C
 from . import markup as M
 from .skills import same_skill
 from .textmatch import alnum, similarity
 
 DUP = 0.9
-CONFLICT = 0.7
 
 CONFLICTS_HEADER = """# Conflicting versions of the same achievement (component 6 bank merge).
 # Two of your resumes describe the same thing with different numbers. NEITHER version is used until you
@@ -94,13 +99,28 @@ def _unique(base, used):
 
 
 class Merger:
-    def __init__(self, bank, conflicts, main_source):
+    def __init__(self, bank, conflicts, main_source, comments=None):
         self.bank = copy.deepcopy(bank)
         self.conflicts = copy.deepcopy(conflicts or [])
         self.used = _ids(self.bank)
+        self.main = main_source
+        self.added = set()
+        # reviewed-line notes by item id (from bank.yaml's trailing comments)
+        self.comments = {o[1]: c for (o, k), c in (comments or {}).items() if k == "reviewed" and o}
         self.report = {"same": 0, "added_bullets": [], "added_roles": [], "added_projects": [],
-                       "added_achievements": [], "added_skills": [], "conflicts": [], "titles_seen": []}
+                       "added_achievements": [], "added_skills": [], "conflicts": [], "titles_seen": [],
+                       "excluded": [], "conflicts_dropped": [], "junk_skills": []}
         self._stamp(main_source)
+        self._drop_junk_skills()
+
+    def _drop_junk_skills(self):
+        keep = []
+        for s in self.bank.get("skills") or []:
+            if is_junk_skill(s["name"]) and s.get("level") == "unreviewed":
+                self.report["junk_skills"].append(s["name"])
+                continue
+            keep.append(s)
+        self.bank["skills"] = keep
 
     def _stamp(self, src):
         """Existing items without provenance come from the main resume."""
@@ -121,44 +141,85 @@ class Merger:
     def _conflict_for(self, a_id, b_id):
         return next((c for c in self.conflicts if {i["id"] for i in c["items"]} >= {a_id, b_id}), None)
 
-    def _pool(self, pool, items, section, src, prefix):
-        """Merge bullets `items` into the list `pool` (in place)."""
+    def _is_main(self, item):
+        return item.get("source") == self.main or self.main in (item.get("also_in") or [])
+
+    def _excluded(self, item):
+        return item.get("reviewed") is False and B.excluded_by_aryan(self._note(item))
+
+    def _note(self, item):
+        return (item.get("_comments") or {}).get("reviewed") or self.comments.get(item.get("id"))
+
+    def _pool(self, pool, items, section, src, prefix, *, project=False):
+        """Merge bullets `items` into the list `pool` (in place). Existing items are never changed
+        (their reviewed values and notes stay as they are); only new items are judged:
+          - the same bullet (>= 0.9 similar, same numbers) -> nothing new (`also_in` gets the PDF)
+          - contradicts a standard-resume item -> added, reviewed: false, "# excluded: contradicts
+            standard resume (...)"
+          - contradicts another non-standard item that's still in play -> both to conflicts.yaml
+            (the new one is held out until chosen; an existing approved one stays as it is)
+          - otherwise -> a new alternative, reviewed: false"""
         for nb in items:
             best, score = None, 0.0
             for ob in pool:
                 r = _sim(ob["text"], nb["text"])
                 if r > score:
                     best, score = ob, r
-            if best is not None and score >= DUP and B.numbers(best["text"]) == B.numbers(nb["text"]):
-                if best.get("source") != src and src not in best.setdefault("also_in", []):
-                    best["also_in"].append(src)
+            if (best is not None and score >= DUP and B.numbers(best["text"]) == B.numbers(nb["text"])
+                    and not C.contradictions(best["text"], nb["text"], same_project=project)):
+                if best.get("source") != src and src not in (best.get("also_in") or []):
+                    best.setdefault("also_in", []).append(src)
                 self.report["same"] += 1
                 continue
-            if best is not None and score >= CONFLICT and B.numbers(best["text"]) != B.numbers(nb["text"]):
-                existing = next((ob for ob in pool if ob.get("source") == src
-                                 and B.plain(ob["text"]) == B.plain(nb["text"])), None)
-                if existing is not None:                 # already merged on an earlier run
-                    self.report["same"] += 1
+            new = self._new_bullet(nb, prefix, src, pool)
+            against_main, against_other = [], []
+            for ob in pool:
+                if ob.get("source") == src:
+                    continue                          # one resume doesn't contradict itself
+                why = C.contradictions(ob["text"], new["text"], same_project=project)
+                if not why:
                     continue
-                new = self._new_bullet(nb, prefix, src, pool)
-                pool.append(new)
-                c = self._conflict_for(best["id"], new["id"])
-                if c is None:
-                    have = {c["id"] for c in self.conflicts}
-                    cid = best.get("conflict") or next(f"conflict-{n}" for n in range(1, 999) if f"conflict-{n}" not in have)
-                    c = next((x for x in self.conflicts if x["id"] == cid), None)
-                    if c is None:
-                        c = {"id": cid, "section": section, "kind": "bullet", "chosen": None, "items": []}
-                        self.conflicts.append(c)
-                    for b in (best, new):
-                        if not any(i["id"] == b["id"] for i in c["items"]):
-                            c["items"].append({"id": b["id"], "source": b.get("source"),
-                                               "numbers": B.numbers(b["text"]), "text": B.plain(b["text"])})
-                        b["conflict"] = cid
-                    self.report["conflicts"].append(cid)
+                if self._is_main(ob):
+                    against_main.append((ob, why))
+                elif (ob["id"] in self.added and not self._excluded(ob)) or (
+                        ob["id"] not in self.added and ob.get("reviewed") is not False):
+                    against_other.append((ob, why))           # still in play: Aryan has to choose
+            pool.append(new)
+            self.added.add(new["id"])
+            if against_main:
+                ob, why = against_main[0]
+                new["_comments"] = {"reviewed": f"excluded: contradicts standard resume ({ob['id']}: {why[0]})"}
+                self.report["excluded"].append((new["id"], ob["id"], why[0]))
                 continue
-            pool.append(self._new_bullet(nb, prefix, src, pool))
-            self.report["added_bullets"].append(pool[-1]["id"])
+            if against_other:
+                have = {c["id"] for c in self.conflicts}
+                cid = next(f"conflict-{n}" for n in range(1, 999) if f"conflict-{n}" not in have)
+                c = {"id": cid, "section": section, "kind": "bullet", "chosen": None,
+                     "why": sorted({w for _, ws in against_other for w in ws}), "items": []}
+                for b in [new] + [ob for ob, _ in against_other]:
+                    c["items"].append({"id": b["id"], "source": b.get("source"), "text": B.plain(b["text"])})
+                    if b["id"] in self.added:
+                        b["conflict"] = cid           # held out until chosen; existing items keep their review
+                self.conflicts.append(c)
+                self.report["conflicts"].append(cid)
+                continue
+            self.report["added_bullets"].append(new["id"])
+
+    def clean_conflicts(self):
+        """Drop unresolved conflicts whose every item Aryan has already excluded (nothing left to choose)."""
+        idx = {bid: b for bid, (_, b) in B.bullet_index(self.bank).items()}
+        idx.update({a["id"]: a for a in self.bank.get("achievements") or []})
+        keep = []
+        for c in self.conflicts:
+            items = [idx.get(i["id"]) for i in c["items"]]
+            if not c.get("chosen") and all(x is None or self._excluded(x) for x in items):
+                for x in items:
+                    if x is not None and x.get("conflict") == c["id"]:
+                        x.pop("conflict")
+                self.report["conflicts_dropped"].append(c["id"])
+                continue
+            keep.append(c)
+        self.conflicts = keep
 
     def _new_bullet(self, nb, prefix, src, pool):
         n = len(pool) + 1
@@ -194,10 +255,10 @@ class Merger:
                 new = {k: v for k, v in p.items() if k != "bullets"}
                 new.update({"id": pid, "source": src, "reviewed": False, "bullets": []})
                 bank["projects"].append(new)
-                self._pool(new["bullets"], p["bullets"], pid, src, pid)
+                self._pool(new["bullets"], p["bullets"], pid, src, pid, project=True)
                 self.report["added_projects"].append(pid)
                 continue
-            self._pool(hit["bullets"], p["bullets"], hit["id"], src, hit["id"])
+            self._pool(hit["bullets"], p["bullets"], hit["id"], src, hit["id"], project=True)
         ach = bank.setdefault("achievements", [])
         before = {a["id"] for a in ach}
         self._pool(ach, other.get("achievements") or [], "achievements", src, "ach")
@@ -206,12 +267,21 @@ class Merger:
         for s in other["skills"]:
             if s.get("category") and not any(alnum(x["label"]) == alnum(s["category"]) for x in cats):
                 cats.append({"label": s["category"], "source": src})
+            if is_junk_skill(s["name"]):
+                self.report["junk_skills"].append(s["name"])
+                continue
             if any(same_skill(x["name"], s["name"]) for x in bank["skills"]):
                 continue
             bank["skills"].append({"name": s["name"], "category": s.get("category", ""), "level": "unreviewed",
                                    "source": src})
             self.report["added_skills"].append(s["name"])
         return self
+
+
+def is_junk_skill(name):
+    """A skill "name" longer than 4 words is a parsing artefact ("proficient in relational (PostgreSQL) and NoSQL
+    databases"), not a skill."""
+    return len(str(name).split()) > 4
 
 
 def load_conflicts(path):
@@ -228,8 +298,8 @@ def save_conflicts(path, conflicts):
                                                            allow_unicode=True, width=1000))
 
 
-def merge_pdfs(bank, conflicts, pdfs, llm, *, main_source, out=print):
-    m = Merger(bank, conflicts, main_source)
+def merge_pdfs(bank, conflicts, pdfs, llm, *, main_source, out=print, comments=None):
+    m = Merger(bank, conflicts, main_source, comments)
     for pdf in pdfs:
         other, problems = extract_pdf(pdf, llm)
         out(f"{Path(pdf).name}: {len(other['experience'])} roles, {len(other['projects'])} projects, "
@@ -239,4 +309,5 @@ def merge_pdfs(bank, conflicts, pdfs, llm, *, main_source, out=print):
         for p in problems:
             out(f"    dropped: {p}")
         m.add(other, Path(pdf).name)
+    m.clean_conflicts()
     return m

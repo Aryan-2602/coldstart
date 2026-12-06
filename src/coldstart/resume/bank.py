@@ -128,10 +128,103 @@ def dump(bank):
     return HEADER_COMMENT + _yaml().safe_dump(bank, sort_keys=False, allow_unicode=True, width=1000)
 
 
+# ---- trailing comments (Aryan's review notes survive every save) ---------------------------------
+
+OWNER_KEYS = ("id", "name", "label", "title")
+EXCLUDED_MARKERS = ("excluded by aryan", "excluded:")
+_KEY_RE = re.compile(r"^(\s*)(- )?([A-Za-z_][\w-]*):(.*)$")
+
+
+def _split_comment(rest):
+    """' value   # note' -> ('value', 'note'); a '#' inside quotes doesn't count."""
+    q = None
+    for i, c in enumerate(rest):
+        if q:
+            if c == q:
+                q = None
+        elif c in "'\"":
+            q = c
+        elif c == "#" and (i == 0 or rest[i - 1] in " \t"):
+            return rest[:i].rstrip(), rest[i + 1:].strip()
+    return rest, None
+
+
+def _walk_lines(text):
+    """Yield (line index, owner, key, comment): owner = (list key, id/name/label/title of the item)."""
+    stack, last_key = [], {}          # stack: [(dash indent, owner)]; last_key: indent -> key
+    for n, line in enumerate(text.split("\n")):
+        m = _KEY_RE.match(line)
+        if not m or line.lstrip().startswith("#"):
+            continue
+        ind, dash, key, rest = len(m.group(1)), m.group(2), m.group(3), m.group(4)
+        val, comment = _split_comment(rest)
+        if dash:
+            while stack and stack[-1][0] >= ind:
+                stack.pop()
+            parent = last_key.get(ind)            # PyYAML puts "- " at the parent key's indent
+            owner = (parent, val.strip().strip("'\"")) if key in OWNER_KEYS else (parent, f"@{n}")
+            stack.append((ind, owner))
+            last_key[ind + 2] = key
+            yield n, owner, key, comment
+            continue
+        while stack and stack[-1][0] + 2 > ind:
+            stack.pop()
+        owner = stack[-1][1] if stack and stack[-1][0] + 2 == ind else None
+        last_key[ind] = key
+        yield n, owner, key, comment
+
+
+def read_comments(text):
+    """{(owner, key): comment} for every `key: value  # comment` line."""
+    return {(o, k): c for _, o, k, c in _walk_lines(text) if c and o is not None and not str(o[1]).startswith("@")}
+
+
+def _attach(text, comments):
+    lines = text.split("\n")
+    for n, o, k, c in list(_walk_lines(text)):
+        note = comments.get((o, k))
+        if note and c is None:
+            lines[n] = f"{lines[n]}   # {note}"
+    return "\n".join(lines)
+
+
+def _pop_overrides(obj, parent=None, out=None):
+    """Collect and remove items' `_comments` ({key: note}) -> {(owner, key): note}."""
+    out = {} if out is None else out
+    if isinstance(obj, dict):
+        notes = obj.pop("_comments", None)
+        if notes:
+            ownk = next((k for k in OWNER_KEYS if k in obj), None)
+            if ownk:
+                for k, v in notes.items():
+                    out[((parent, str(obj[ownk])), k)] = v
+        for k, v in obj.items():
+            _pop_overrides(v, k, out)
+    elif isinstance(obj, list):
+        for x in obj:
+            _pop_overrides(x, parent, out)
+    return out
+
+
+def comments_of(path):
+    path = Path(path)
+    return read_comments(path.read_text()) if path.exists() else {}
+
+
+def excluded_by_aryan(comment):
+    return bool(comment) and any(m in comment.lower() for m in EXCLUDED_MARKERS)
+
+
 def save(bank, path):
+    """Write the bank, keeping every trailing comment the file already has (matched by item id/name
+    and key) plus any new `_comments` on items."""
+    import copy
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(dump(bank))
+    bank = copy.deepcopy(bank)
+    comments = comments_of(path)
+    comments.update(_pop_overrides(bank))
+    path.write_text(_attach(dump(bank), comments))
 
 
 def sha256_file(path):
@@ -251,9 +344,11 @@ def eligible(bank, conflicts=()):
     import copy
     bank = copy.deepcopy(bank)
     chosen = {c["id"]: c.get("chosen") for c in conflicts or []}
+    lost = {i["id"] for c in conflicts or [] if c.get("chosen") for i in c.get("items") or []
+            if i["id"] != c["chosen"]}
 
     def ok_bullet(b):
-        if b.get("reviewed") is False:
+        if b.get("reviewed") is False or b["id"] in lost:
             return False
         c = b.get("conflict")
         return c is None or chosen.get(c) == b["id"]
@@ -272,23 +367,28 @@ def eligible(bank, conflicts=()):
     return bank
 
 
-def pending(bank, conflicts=()):
-    """What `coldstart resume review` lists: [(kind, id, label, source)]."""
+def pending(bank, conflicts=(), comments=None):
+    """What `coldstart resume review` lists: [(kind, id, label, source)]. Items whose reviewed note
+    says they were excluded are decided, not pending."""
+    notes = {o[1]: c for (o, k), c in (comments or {}).items() if k == "reviewed" and o}
+
+    def decided(x):
+        return excluded_by_aryan(notes.get(x.get("id")) or (x.get("_comments") or {}).get("reviewed"))
     out = []
     for e in bank.get("experience") or []:
-        if e.get("reviewed") is False:
+        if e.get("reviewed") is False and not decided(e):
             out.append(("role", e["id"], f"{e['org']} — {e['official_title']} ({e.get('dates', '')})", e.get("source")))
         for t in e.get("titles_seen") or []:
             if t["title"] not in e.get("approved_titles", []):
                 out.append(("title", e["id"], f"{e['org']}: {t['title']!r} (add to approved_titles?)", t.get("source")))
     for p in bank.get("projects") or []:
-        if p.get("reviewed") is False:
+        if p.get("reviewed") is False and not decided(p):
             out.append(("project", p["id"], p["name"], p.get("source")))
     for sid, (_, b) in bullet_index(bank).items():
-        if b.get("reviewed") is False and not b.get("conflict"):
+        if b.get("reviewed") is False and not b.get("conflict") and not decided(b):
             out.append(("bullet", sid, plain(b["text"]), b.get("source")))
     for a in bank.get("achievements") or []:
-        if a.get("reviewed") is False and not a.get("conflict"):
+        if a.get("reviewed") is False and not a.get("conflict") and not decided(a):
             out.append(("achievement", a["id"], plain(a["text"]), a.get("source")))
     for s in bank.get("skills") or []:
         if s.get("level") == "unreviewed":
@@ -299,9 +399,15 @@ def pending(bank, conflicts=()):
     return out
 
 
-def approve(bank, ids):
+def approve(bank, ids, comments=None):
     """Mark items reviewed. ids: role / project / bullet / achievement ids, skill names (-> proficient),
-    'title:<role id>:<title>' (-> approved_titles), or 'all-bullets'. Returns how many changed."""
+    'title:<role id>:<title>' (-> approved_titles), or 'all-bullets'. Returns how many changed.
+    An item whose reviewed note marks it excluded ("EXCLUDED by Aryan", "excluded: ...") never flips
+    back to true: approving it explicitly is an error, all-bullets skips it."""
+    notes = {o[1]: c for (o, k), c in (comments or {}).items() if k == "reviewed" and o}
+
+    def locked(x):
+        return x.get("reviewed") is False and excluded_by_aryan(notes.get(x.get("id")))
     n = 0
     idx = bullet_index(bank)
     secs = {s["id"]: s for s in (bank.get("experience") or []) + (bank.get("projects") or [])}
@@ -309,7 +415,7 @@ def approve(bank, ids):
     for i in ids:
         if i == "all-bullets":
             for _, b in idx.values():
-                if b.get("reviewed") is False and not b.get("conflict"):
+                if b.get("reviewed") is False and not b.get("conflict") and not locked(b):
                     b["reviewed"], n = True, n + 1
         elif i.startswith("title:"):
             _, rid, title = i.split(":", 2)
@@ -319,12 +425,11 @@ def approve(bank, ids):
             if title not in e["approved_titles"]:
                 e["approved_titles"].append(title)
                 n += 1
-        elif i in secs:
-            secs[i]["reviewed"], n = True, n + 1
-        elif i in idx:
-            idx[i][1]["reviewed"], n = True, n + 1
-        elif i in achs:
-            achs[i]["reviewed"], n = True, n + 1
+        elif i in secs or i in idx or i in achs:
+            x = secs.get(i) or (idx[i][1] if i in idx else achs[i])
+            if locked(x):
+                raise BankError(f"{i} is excluded ({notes[i]}); edit bank.yaml yourself to bring it back")
+            x["reviewed"], n = True, n + 1
         else:
             s = next((s for s in bank.get("skills") or [] if s["name"].lower() == i.lower()), None)
             if s is None:

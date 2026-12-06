@@ -1,4 +1,7 @@
-"""Bank v2: merging other resumes with provenance, conflicts and per-item review. FakeLLM, Typst PDFs."""
+"""Bank v2 merge: provenance, the standard resume wins contradictions, review notes survive, junk
+skills go. FakeLLM extraction, Typst PDFs built from the same structure."""
+import re
+
 import pytest
 
 pytest.importorskip("yaml")
@@ -6,151 +9,215 @@ pytest.importorskip("pypdf")
 
 from coldstart import cli
 from coldstart.resume import bank as B
+from coldstart.resume import contradict as C
 from coldstart.resume import merge as MG
 from coldstart.resume import tailor as T
 from coldstart.writer.llm import FakeLLM
-from test_resume import INFERNO, LATENCY, RETRIEVAL, make_bank, rcfg  # noqa: F401 (fixture)
+from test_resume import EDU, LATENCY, make_bank, rcfg  # noqa: F401 (fixture)
 from test_writer import cfg  # noqa: F401 (fixture)
 
-LATENCY_25 = LATENCY.replace("23%", "25%")                      # same achievement, different number
-LATENCY_REWORDED = LATENCY.replace("Reduced", "Cut")             # >= 0.9: the same bullet
-DAWN = "Built ETL pipelines in Python processing 2 million rows per day for retail analytics"
+MAIN = "main.pdf"
+LATENCY_25 = LATENCY.replace("23%", "25%")                      # contradicts the standard resume's 23%
+LATENCY_REWORDED = LATENCY.replace("Reduced", "Cut")             # the same bullet
 NEW_AGIE = "Designed prompt evaluation suites for 3 enterprise chatbot deployments"
-
-OTHER_TYP = """#set page(paper: "us-letter")
-= Sam Lee
-sam@example.com
-
-== Experience
-AGIE AI, Mumbai, India \\\\ ML Engineer, January 2024-November 2024
-- %s
-- %s
-- %s
-
-Dawn Digitech, Mumbai, India \\\\ Data Engineering Intern, May 2022-July 2022
-- %s
-
-== Projects
-Inferno
-- %s
-
-== Skills
-Databases: PostgreSQL, Redis \\\\
-Languages: Python
-"""
+TEAM_MAIN = "Led cross-functional team of 8 engineers to design and deploy a sports simulation platform"
+TEAM_INTERNS = "Led team of 8 interns in developing a production-ready sports simulation platform"
+DAWN = "Built ETL pipelines in Python processing 2 million rows per day for retail analytics"
+EDU_CHROMA = "Built a RAG tutoring platform with Chroma and FastAPI over 10,000 pages of textbooks"
+EDU_AWS = "Deployed the RAG tutoring platform backend on AWS Fargate with sub-2s query latency"
+EDU_AZURE = "Deployed the RAG tutoring platform backend on Azure App Services with sub-2s query latency"
+JUNK = "proficient in relational (PostgreSQL) and NoSQL databases"
 
 
-def other_pdf(tmp_path, bullets=(LATENCY_25, LATENCY_REWORDED, NEW_AGIE), name="MLE Resume.pdf"):
+def esc(s):
+    return re.sub(r"([#*_$<>@`\\\[\]~])", r"\\\1", s)
+
+
+def pdf_of(tmp_path, raw, name):
     typst = pytest.importorskip("typst")
-    (tmp_path / "o.typ").write_text(OTHER_TYP.replace("@", "\\@") % (*bullets, DAWN, INFERNO))
+    out = ['#set page(paper: "us-letter")', "= Sam Lee", "sam\\@example.com", "", "== Experience"]
+    for e in raw["experience"]:
+        out += [esc(f"{e['org']}, {e['location']}") + " \\", esc(f"{e['official_title']}, {e['dates']}")]
+        out += ["- " + esc(b["text"]) for b in e["bullets"]] + [""]
+    out.append("== Projects")
+    for p in raw["projects"]:
+        out += [esc(p["name"])] + ["- " + esc(b["text"]) for b in p["bullets"]] + [""]
+    out.append("== Skills")
+    cats = {}
+    for s in raw["skills"]:
+        cats.setdefault(s["category"], []).append(s["name"])
+    out += [esc(f"{c}: {', '.join(n)}") + " \\" for c, n in cats.items()]
+    src = tmp_path / (name + ".typ")
+    src.write_text("\n".join(out) + "\n")
     p = tmp_path / name
-    p.write_bytes(typst.compile(str(tmp_path / "o.typ")))
+    p.write_bytes(typst.compile(str(src)))
     return p
 
 
-def other_raw(bullets=(LATENCY_25, LATENCY_REWORDED, NEW_AGIE)):
+def raw(agie=(LATENCY_25, LATENCY_REWORDED, NEW_AGIE), convexia=(TEAM_INTERNS,), edu=(), skills=None, dawn=True):
+    exp = [{"org": "AGIE AI", "official_title": "ML Engineer", "dates": "January 2024-November 2024",
+            "location": "Mumbai, India", "bullets": [{"text": b, "tags": []} for b in agie]},
+           {"org": "Convexia", "official_title": "AI Engineer", "dates": "March 2025-September 2025",
+            "location": "San Francisco, California", "bullets": [{"text": b, "tags": []} for b in convexia]}]
+    if dawn:
+        exp.append({"org": "Dawn Digitech", "official_title": "Data Engineering Intern", "dates": "May 2022-July 2022",
+                    "location": "Mumbai, India", "bullets": [{"text": DAWN, "tags": ["etl"]}]})
     return {"header": {"name": "Sam Lee", "email": "sam@example.com", "phone": "", "location": "", "links": []},
-            "education": [],
-            "experience": [
-                {"org": "AGIE AI", "official_title": "ML Engineer", "dates": "January 2024-November 2024",
-                 "location": "Mumbai, India", "bullets": [{"text": b, "tags": []} for b in bullets]},
-                {"org": "Dawn Digitech", "official_title": "Data Engineering Intern", "dates": "May 2022-July 2022",
-                 "location": "Mumbai, India", "bullets": [{"text": DAWN, "tags": ["etl"]}]}],
-            "projects": [{"name": "Inferno", "link": "", "tags": [], "bullets": [{"text": INFERNO, "tags": []}]}],
-            "skills": [{"name": "PostgreSQL", "category": "Databases"}, {"name": "Redis", "category": "Databases"},
-                       {"name": "Python", "category": "Languages"}],
+            "education": [], "experience": exp,
+            "projects": [{"name": "EduMate.ai", "link": "", "tags": [], "bullets": [{"text": b, "tags": []} for b in edu]}]
+            if edu else [],
+            "skills": skills if skills is not None else [
+                {"name": "PostgreSQL", "category": "Databases"}, {"name": "Redis", "category": "Databases"},
+                {"name": "Python", "category": "Languages"}, {"name": JUNK, "category": "Languages"}],
             "achievements": []}
 
 
-def merged(tmp_path, bank=None, conflicts=None):
-    bank = bank or make_bank()
-    return MG.merge_pdfs(bank, conflicts or [], [other_pdf(tmp_path)], FakeLLM(other_raw()),
-                         main_source="main.pdf", out=lambda *_: None)
+def main_bank():
+    bk = make_bank()
+    conv = next(e for e in bk["experience"] if e["id"] == "convexia")
+    conv["bullets"].append({"id": "convexia-b3", "text": TEAM_MAIN, "tags": [], "numbers": B.numbers(TEAM_MAIN)})
+    return bk
 
 
-def test_duplicates_collapse_and_new_items_are_unreviewed(tmp_path):
-    m = merged(tmp_path)
+def run_merge(tmp_path, pdfs, bank=None, conflicts=None, comments=None):
+    """pdfs: [(name, raw)]."""
+    files, outs = [], []
+    for name, r in pdfs:
+        files.append(pdf_of(tmp_path, r, name))
+        outs.append(r)
+    llm = FakeLLM(*outs)
+    llm.responses = list(outs)
+    return MG.merge_pdfs(bank or main_bank(), conflicts or [], files, llm, main_source=MAIN,
+                         out=lambda *_: None, comments=comments)
+
+
+def by_text(bank, text):
+    return next(b for _, b in B.bullet_index(bank).values() if B.plain(b["text"]) == text)
+
+
+# ---- detection ---------------------------------------------------------------------------------
+
+def test_digits_in_names_and_versions_are_not_metrics():
+    a = "Fine-tuned Qwen2.5-0.5B with GPT-4 labels and MobileNetV2 features, reaching 75.2% accuracy"
+    b = "Fine-tuned Qwen2.5-1.5B with GPT-3.5 labels and MobileNetV3 features, reaching 75.2% accuracy"
+    assert [m[1] for m in C.metrics(a)] == ["75.2"]
+    assert C.contradictions(a, b) == []
+    assert C.contradictions(a, b.replace("75.2%", "78%")) == ["metric (accuracy): 75.2% vs 78%"]
+
+
+def test_team_composition_and_stack_claims():
+    assert C.contradictions(TEAM_MAIN, TEAM_INTERNS) == ["team: 8 engineers vs 8 interns"]
+    assert C.contradictions(TEAM_MAIN, TEAM_MAIN.replace("8", "3"))[0].startswith("team size")
+    assert C.contradictions(EDU, EDU_CHROMA, same_project=True) == ["stack (vector database): pinecone vs chroma"]
+    assert C.contradictions(EDU_AWS, EDU_AZURE, same_project=True) == ["stack (cloud): aws vs azure"]
+    assert C.contradictions(EDU, EDU_AWS, same_project=True) == []          # different slots: compatible
+
+
+# ---- policy ---------------------------------------------------------------------------------------
+
+def test_standard_resume_wins_and_the_other_version_is_excluded_with_a_note(tmp_path):
+    m = run_merge(tmp_path, [("MLE Resume.pdf", raw())])
     bank = m.bank
-    agie = next(e for e in bank["experience"] if e["id"] == "agie")
-    orig = next(b for b in agie["bullets"] if b["id"] == "agie-b1")
-    assert orig["source"] == "main.pdf" and orig["also_in"] == ["MLE Resume.pdf"]   # the reworded copy collapsed
-    assert orig["conflict"] == "conflict-1"                                          # the 25% copy conflicts
-    new = [b for b in agie["bullets"] if b.get("source") == "MLE Resume.pdf"]
-    assert [B.plain(b["text"]) for b in new if not b.get("conflict")] == [NEW_AGIE]
-    assert all(b["reviewed"] is False for b in new)
-    inferno = next(p for p in bank["projects"] if p["id"] == "inferno")
-    assert len(inferno["bullets"]) == 1 and inferno["bullets"][0]["also_in"] == ["MLE Resume.pdf"]
-    dawn = next(e for e in bank["experience"] if e["org"] == "Dawn Digitech")
-    assert dawn["reviewed"] is False and dawn["approved_titles"] == ["Data Engineering Intern"]
-    assert "titles_seen" not in agie                         # ML Engineer was already approved for agie
-    bank2 = make_bank()
-    next(e for e in bank2["experience"] if e["id"] == "agie")["approved_titles"] = ["AI Engineer"]
-    agie2 = next(e for e in merged(tmp_path, bank2).bank["experience"] if e["id"] == "agie")
-    assert agie2["titles_seen"] == [{"title": "ML Engineer", "source": "MLE Resume.pdf"}]
-    assert agie2["approved_titles"] == ["AI Engineer"]       # seen, never auto-approved
-    sk = {s["name"]: s for s in bank["skills"]}
-    assert sk["Redis"]["level"] == "unreviewed" and sk["Python"]["level"] == "expert"   # edits kept
-    assert {c["label"] for c in bank["skill_categories"]} >= {"Languages", "Machine Learning", "Generative AI",
-                                                              "Databases"}
-    assert B.check(bank) == []
-    # idempotent
-    again = MG.merge_pdfs(bank, m.conflicts, [other_pdf(tmp_path)], FakeLLM(other_raw()), main_source="main.pdf",
-                          out=lambda *_: None)
-    assert again.bank == bank and again.conflicts == m.conflicts
+    main_lat = next(b for _, b in B.bullet_index(bank).values() if b["id"] == "agie-b1")
+    assert main_lat["also_in"] == ["MLE Resume.pdf"] and "reviewed" not in main_lat     # reworded copy collapsed
+    lat25 = by_text(bank, LATENCY_25)
+    assert lat25["reviewed"] is False and "conflict" not in lat25
+    interns = by_text(bank, TEAM_INTERNS)
+    assert interns["reviewed"] is False
+    assert m.conflicts == []                                           # nothing for Aryan to choose
+    elig = B.eligible(bank, m.conflicts)
+    texts = [B.plain(b["text"]) for _, b in B.bullet_index(elig).values()]
+    assert LATENCY in texts and TEAM_MAIN in texts and LATENCY_25 not in texts
+    path = tmp_path / "bank.yaml"
+    B.save(bank, path)
+    notes = B.comments_of(path)
+    assert notes[(("bullets", lat25["id"]), "reviewed")].startswith("excluded: contradicts standard resume (agie-b1")
+    assert "team: 8 engineers vs 8 interns" in notes[(("bullets", interns["id"]), "reviewed")]
+    pend = [x[2] for x in B.pending(B.load(path), [], notes)]
+    assert NEW_AGIE in pend and LATENCY_25 not in pend                  # decided items aren't pending
 
 
-def test_numeric_conflict_goes_to_conflicts_yaml_and_neither_is_used(tmp_path):
-    m = merged(tmp_path)
+def test_only_non_standard_contradictions_go_to_conflicts_yaml(tmp_path):
+    m = run_merge(tmp_path, [("MLE Resume.pdf", raw(edu=(EDU_AWS,), dawn=False)),
+                             ("AI Engineer Resume.pdf", raw(edu=(EDU_AZURE,), dawn=False))])
     assert len(m.conflicts) == 1
     c = m.conflicts[0]
-    assert c["chosen"] is None and c["section"] == "agie"
-    assert {i["source"] for i in c["items"]} == {"main.pdf", "MLE Resume.pdf"}
-    assert sorted(i["numbers"][0] for i in c["items"]) == ["23", "25"]
-    MG.save_conflicts(tmp_path / "conflicts.yaml", m.conflicts)
-    assert MG.load_conflicts(tmp_path / "conflicts.yaml") == m.conflicts
+    assert c["section"] == "edumate" and c["chosen"] is None and c["why"] == ["stack (cloud): aws vs azure"]
+    assert {i["source"] for i in c["items"]} == {"MLE Resume.pdf", "AI Engineer Resume.pdf"}
     elig = B.eligible(m.bank, m.conflicts)
     texts = [B.plain(b["text"]) for _, b in B.bullet_index(elig).values()]
-    assert LATENCY not in texts and LATENCY_25 not in texts and RETRIEVAL in texts
-    # Aryan picks one -> only that one is used
-    c["chosen"] = next(i["id"] for i in c["items"] if i["source"] == "main.pdf")
-    texts = [B.plain(b["text"]) for _, b in B.bullet_index(B.eligible(m.bank, m.conflicts)).values()]
-    assert LATENCY in texts and LATENCY_25 not in texts
+    assert EDU_AZURE not in texts                                      # held out until chosen
+    # Pinecone vs Chroma against the standard resume: excluded, not a conflict
+    m2 = run_merge(tmp_path, [("MLE Resume.pdf", raw(edu=(EDU_CHROMA,), dawn=False))])
+    assert m2.conflicts == [] and by_text(m2.bank, EDU_CHROMA)["reviewed"] is False
+
+
+def test_remerge_keeps_reviews_and_notes_and_excluded_items_never_flip(tmp_path):
+    path = tmp_path / "bank.yaml"
+    m = run_merge(tmp_path, [("MLE Resume.pdf", raw())])
+    B.save(m.bank, path)
+    bank = B.load(path)
+    new = by_text(bank, NEW_AGIE)
+    new["reviewed"] = True
+    dawn = next(e for e in bank["experience"] if e["org"] == "Dawn Digitech")
+    B.save(bank, path)
+    lines = path.read_text().split("\n")
+    for i, l in enumerate(lines):                       # Aryan's own notes, written by hand
+        if l == f"- id: {dawn['id']}":
+            j = next(k for k in range(i, len(lines)) if lines[k].startswith("  reviewed:"))
+            lines[j] = "  reviewed: false   # EXCLUDED by Aryan: never use this role"
+        if l.strip() == f"- id: {new['id']}":
+            j = next(k for k in range(i, len(lines)) if lines[k].strip().startswith("reviewed:"))
+            lines[j] = lines[j] + "   # approved by Aryan (numbers confirmed)"
+    path.write_text("\n".join(lines))
+    before = path.read_text()
+    notes = B.comments_of(path)
+    again = run_merge(tmp_path, [("MLE Resume.pdf", raw())], bank=B.load(path), conflicts=m.conflicts, comments=notes)
+    B.save(again.bank, path)
+    assert path.read_text() == before                                   # nothing changed, notes included
+    assert again.report["added_bullets"] == [] and again.report["excluded"] == []
+    with pytest.raises(B.BankError, match="excluded"):
+        B.approve(B.load(path), [dawn["id"]], notes)
+    bk = B.load(path)
+    B.approve(bk, ["all-bullets"], notes)
+    assert by_text(bk, LATENCY_25)["reviewed"] is False                  # "excluded:" note: never flips
+
+
+def test_junk_skill_strings_are_dropped(tmp_path):
+    bk = main_bank()
+    bk["skills"].append({"name": "backend frameworks like FastAPI and Flask", "category": "Languages",
+                         "level": "unreviewed", "source": "old.pdf"})
+    m = run_merge(tmp_path, [("MLE Resume.pdf", raw())], bank=bk)
+    names = [s["name"] for s in m.bank["skills"]]
+    assert JUNK not in names and "backend frameworks like FastAPI and Flask" not in names
+    assert "Redis" in names and {"Languages", "Databases"} <= {c["label"] for c in m.bank["skill_categories"]}
+    assert set(m.report["junk_skills"]) == {JUNK, "backend frameworks like FastAPI and Flask"}
+    assert MG.is_junk_skill("CI/CD (GitHub Actions, Jenkins)") is False
 
 
 def test_unreviewed_role_and_skills_are_excluded_until_approved(tmp_path):
-    m = merged(tmp_path)
+    m = run_merge(tmp_path, [("MLE Resume.pdf", raw())])
     elig = B.eligible(m.bank, m.conflicts)
     assert "Dawn Digitech" not in [e["org"] for e in elig["experience"]]
     assert "Redis" not in [s["name"] for s in elig["skills"]]
-    assert NEW_AGIE not in [B.plain(b["text"]) for _, b in B.bullet_index(elig).values()]
     dawn = next(e for e in m.bank["experience"] if e["org"] == "Dawn Digitech")
-    kinds = {k for k, *_ in B.pending(m.bank, m.conflicts)}
-    assert kinds == {"role", "bullet", "skill", "conflict"}       # ML Engineer is already approved for agie
     B.approve(m.bank, [dawn["id"], dawn["bullets"][0]["id"], "Redis"])
     elig = B.eligible(m.bank, m.conflicts)
     assert "Dawn Digitech" in [e["org"] for e in elig["experience"]]
-    assert next(s for s in elig["skills"] if s["name"] == "Redis")["level"] == "proficient"
-
-
-def test_tailoring_runs_on_the_eligible_bank_only(rcfg, tmp_path):
-    m = merged(tmp_path)
-    elig = B.eligible(m.bank, m.conflicts)
-    _, user = T.tailor_prompt(rcfg, elig, {"company": "Acme", "title": None}, "Python retrieval")
-    assert "Dawn Digitech" not in user and "25%" not in user and "agie-b1" not in user
+    _, user = T.tailor_prompt({"resume": {"max_bullets_per_role": 4, "max_projects": 3, "skill_labels": []}},
+                              elig, {"company": "Acme", "title": None}, "Python")
+    assert "25%" not in user and "8 interns" not in user
 
 
 def test_cli_merge_and_review(rcfg, tmp_path, monkeypatch, capsys):
-    B.save(make_bank(), rcfg["resume"]["bank_path"])
+    B.save(main_bank(), rcfg["resume"]["bank_path"])
     rcfg["resume"]["conflicts_path"] = str(tmp_path / "conflicts.yaml")
-    pdf = other_pdf(tmp_path)
+    pdf = pdf_of(tmp_path, raw(), "MLE Resume.pdf")
     monkeypatch.setattr(cli, "_load_cfg", lambda: rcfg)
-    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda cfg: FakeLLM(other_raw()))
+    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda cfg: FakeLLM(raw()))
     assert cli.main(["--db", str(tmp_path / "t.db"), "resume", "merge", str(pdf)]) == 0
     out = capsys.readouterr().out
-    assert "added roles: 1" in out and "conflicts: 1" in out
-    assert (tmp_path / "conflicts.yaml").exists() and (tmp_path / "bank.pre-merge.yaml").exists()
+    assert "added roles: 1" in out and "contradicts standard resume" in out and "junk skill strings dropped" in out
     assert cli.main(["--db", str(tmp_path / "t.db"), "resume", "review"]) == 0
     out = capsys.readouterr().out
-    assert "New roles (1):" in out and "Dawn Digitech" in out and "Conflicts" in out and "Redis" in out
-    assert cli.main(["--db", str(tmp_path / "t.db"), "resume", "review", "--approve", "Redis"]) == 0
-    assert next(s for s in B.load(rcfg["resume"]["bank_path"])["skills"] if s["name"] == "Redis")["level"] == "proficient"
+    assert "New roles (1):" in out and "Dawn Digitech" in out and "Redis" in out and "8 interns" not in out

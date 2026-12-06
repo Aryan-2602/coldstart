@@ -588,7 +588,8 @@ def _resume_merge(a, conn, cfg, rc):
         return 2
     from .writer.llm import RetryingLLM
     conflicts = MG.load_conflicts(rc["conflicts_path"])
-    m = MG.merge_pdfs(bank, conflicts, pdfs, RetryingLLM(model), main_source=main.name)
+    m = MG.merge_pdfs(bank, conflicts, pdfs, RetryingLLM(model), main_source=bank.get("main_source") or main.name,
+                      comments=B.comments_of(rc["bank_path"]))
     problems = B.check(m.bank)
     if problems:
         print("error: the merged bank is invalid (nothing written):\n  " + "\n  ".join(problems), file=sys.stderr)
@@ -602,6 +603,12 @@ def _resume_merge(a, conn, cfg, rc):
     print(f"  same as a bullet already in the bank: {r['same']}")
     for k in ("added_roles", "added_projects", "added_bullets", "added_achievements", "added_skills"):
         print(f"  {k.replace('_', ' ')}: {len(r[k])}" + (f"  ({', '.join(map(str, r[k]))})" if r[k] else ""))
+    for bid, other, why in r["excluded"]:
+        print(f"  excluded {bid}: contradicts standard resume ({other}: {why})")
+    if r["conflicts_dropped"]:
+        print(f"  conflicts dropped (you had already excluded every item): {', '.join(r['conflicts_dropped'])}")
+    if r["junk_skills"]:
+        print(f"  junk skill strings dropped (> 4 words): {'; '.join(r['junk_skills'])}")
     print(f"  conflicts: {len(set(r['conflicts']))}; titles seen: "
           + (", ".join(f"{i}: {t}" for i, t in r["titles_seen"]) or "none"))
     print("next: `coldstart resume review` (unreviewed items are left out of tailoring until approved)")
@@ -612,15 +619,16 @@ def _resume_review(a, conn, cfg, rc):
     from .resume import bank as B, merge as MG
     bank = B.load_checked(rc["bank_path"], reviewed=False)
     conflicts = MG.load_conflicts(rc["conflicts_path"])
+    notes = B.comments_of(rc["bank_path"])
     if a.approve:
-        n = B.approve(bank, a.approve)
+        n = B.approve(bank, a.approve, notes)
         problems = B.check(bank)
         if problems:
             print("error: " + "; ".join(problems), file=sys.stderr)
             return 1
         B.save(bank, rc["bank_path"])
         print(f"approved {n} item(s)")
-    items = B.pending(bank, conflicts)
+    items = B.pending(bank, conflicts, notes)
     if not items:
         print("nothing waiting for review")
         return 0

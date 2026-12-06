@@ -1,0 +1,137 @@
+"""Do two bullets from the same role / project pool contradict each other?
+
+Compared on three kinds of claims, after dropping digits that belong to names and versions
+(GPT-4, Qwen2.5-0.5B, MobileNetV2, INT8, p50, F1, r=8):
+  - metric values: a percentage / multiplier / duration attached to the same measured thing
+    ("classification accuracy by 20%" vs "classification accuracy (F1) by 18%")
+  - team composition: "team of 8 engineers" vs "team of 8 interns", or "3 interns" vs "5 interns"
+  - stack claims: different tools for the same slot (vector DB: Pinecone vs Chroma; cloud: AWS vs Azure)
+Metric and stack claims are compared only when the two bullets are about the same work (they share
+the measured thing / enough content words); a project is one piece of work, so its stack is always
+compared.
+"""
+import re
+
+from . import bank as B
+
+STOP = {"a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "by", "with", "across", "from", "via", "at",
+        "over", "into", "using", "while", "as", "than", "more", "less", "up", "per", "under", "through", "its",
+        "their", "his", "is", "was", "were", "be", "that", "this", "which", "all", "each", "every", "both"}
+VERBS = {"reduced", "reducing", "reduce", "improved", "improving", "improve", "increased", "increasing",
+         "increase", "decreased", "decreasing", "cut", "cutting", "lowered", "lowering", "achieving", "achieved",
+         "attaining", "boosted", "boosting", "raising", "raised", "enabling", "delivering", "faster", "lower",
+         "higher", "better", "built", "developed", "led", "leading", "reaching", "reached", "delivered"}
+TEAM = {"engineers", "engineer", "interns", "intern", "developers", "developer", "members", "member", "people",
+        "scientists", "students", "analysts", "designers", "researchers"}
+STACK = {
+    "vector database": ["pinecone", "chroma", "chromadb", "weaviate", "faiss", "milvus", "qdrant", "pgvector"],
+    "cloud": {"aws": ["aws", "amazon web services", "fargate", "sagemaker", "lambda", "ec2", "s3"],
+              "azure": ["azure"], "gcp": ["gcp", "google cloud", "vertex ai"]},
+    "embeddings": ["cohere", "openai embeddings", "sentence-transformers", "bge", "e5"],
+}
+UNIT_RE = re.compile(r"^(\d+(?:[.,]\d+)*)\s*(%|x|×|ms|s|k|m)?\+?$", re.I)
+NAME_RE = re.compile(r"[A-Za-z]")
+
+
+def _tokens(text):
+    return re.findall(r"[A-Za-z0-9][A-Za-z0-9.,%×+=/'’-]*", B.plain(text))
+
+
+def _is_name(tok):
+    """GPT-4, Qwen2.5-0.5B, MobileNetV2, INT8, p50/p95, F1, r=8, T4: a name/version, not a metric."""
+    t = tok.strip(".,")
+    return bool(NAME_RE.match(t)) and any(c.isdigit() for c in t)
+
+
+def _word(tok):
+    return re.sub(r"[^a-z]", "", tok.lower())
+
+
+def metrics(text):
+    """[(kind, value, key words)]: kind percent | multiplier | duration | count. The key is the measured
+    thing: content words within 3 words before / 2 after the number, inside its clause."""
+    out = []
+    for clause in re.split(r"[,;:]|\b(?:and|while|whereas)\b", B.plain(text)):
+        toks = [t.strip(".,;:()") for t in _tokens(clause)]
+        for i, t in enumerate(toks):
+            if not t or _is_name(t):
+                continue
+            m = UNIT_RE.match(t)
+            if not m:
+                continue
+            value, unit = m.group(1).replace(",", ""), (m.group(2) or "").lower()
+            nxt = toks[i + 1].lower() if i + 1 < len(toks) else ""
+            if not unit and nxt in ("%", "x", "×", "ms", "s", "seconds", "percent"):
+                unit = {"seconds": "s", "percent": "%"}.get(nxt, nxt)
+            kind = {"%": "percent", "x": "multiplier", "×": "multiplier", "ms": "duration", "s": "duration"}.get(unit)
+            if kind == "duration" and unit == "ms":
+                value = str(float(value) / 1000)
+            if kind:
+                def keyed(ws):
+                    return {w for w in (_word(x) for x in ws) if w and w not in STOP and w not in VERBS and len(w) > 2}
+                key = keyed(toks[max(0, i - 3):i]) | keyed(toks[i + 1:i + 3])
+                out.append((kind, value, frozenset(key)))
+            else:
+                noun = _word(nxt)
+                if noun:
+                    out.append(("count", value, frozenset([noun])))
+    return out
+
+
+def stack(text):
+    """slot -> set of tools named (cloud collapses to the provider)."""
+    t = " " + re.sub(r"[^a-z0-9.+-]+", " ", B.plain(text).lower()) + " "
+    out = {}
+    for slot, tools in STACK.items():
+        if isinstance(tools, dict):
+            hit = {prov for prov, names in tools.items() if any(f" {n} " in t for n in names)}
+        else:
+            hit = {n for n in tools if f" {n} " in t}
+        if hit:
+            out[slot] = hit
+    return out
+
+
+def content_words(text):
+    return {w for w in (_word(t) for t in _tokens(text) if not _is_name(t))
+            if w and w not in STOP and w not in VERBS and len(w) > 3}
+
+
+def overlap(a, b):
+    x, y = content_words(a), content_words(b)
+    return len(x & y) / max(1, min(len(x), len(y)))
+
+
+SAME_WORK = 0.35
+
+
+def contradictions(a, b, *, same_project=False):
+    """Human-readable reasons two bullets contradict (empty = compatible)."""
+    out = []
+    ma, mb = metrics(a), metrics(b)
+    for kind, va, ka in ma:
+        if kind == "count":
+            continue
+        for kind2, vb, kb in mb:
+            if kind2 != kind or not (ka & kb) or va == vb:
+                continue
+            if any(k3 == kind and v3 == va and (k & kb) for k3, v3, k in mb):
+                continue                                    # b also states a's value for this thing
+            if any(k3 == kind and v3 == vb and (k & ka) for k3, v3, k in ma):
+                continue
+            what = " ".join(sorted(ka & kb))
+            out.append(f"metric ({what}): {va}{'%' if kind == 'percent' else ''} vs {vb}{'%' if kind == 'percent' else ''}")
+    teams_a = [(v, next(iter(k))) for kind, v, k in ma if kind == "count" and next(iter(k)) in TEAM]
+    teams_b = [(v, next(iter(k))) for kind, v, k in mb if kind == "count" and next(iter(k)) in TEAM]
+    for va, na in teams_a:
+        for vb, nb in teams_b:
+            if va == vb and na.rstrip("s") != nb.rstrip("s"):
+                out.append(f"team: {va} {na} vs {vb} {nb}")
+            elif va != vb and na.rstrip("s") == nb.rstrip("s"):
+                out.append(f"team size: {va} {na} vs {vb} {nb}")
+    if same_project or overlap(a, b) >= SAME_WORK:
+        sa, sb = stack(a), stack(b)
+        for slot in sa.keys() & sb.keys():
+            if not (sa[slot] & sb[slot]):
+                out.append(f"stack ({slot}): {', '.join(sorted(sa[slot]))} vs {', '.join(sorted(sb[slot]))}")
+    return list(dict.fromkeys(out))
