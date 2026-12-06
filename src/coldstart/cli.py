@@ -823,6 +823,8 @@ def _print_optimizer(rep, out=print):
     out(f"Page: {c['lines']} lines (template {c['base_lines']}, allowed {c['line_range'][0]}-{c['line_range'][1]}); "
         f"bottom {c['bottom']}pt of {c['capacity_bottom']}pt (min {c['min_bottom']}pt), {c['fill']:.1%} full")
     out("Skills scheme: " + " | ".join(f"{k}: {', '.join(v)}" for k, v in rep["scheme"]["chosen"].items()))
+    if rep["scheme"].get("infra_line_added"):
+        out(f"  added a {rep['scheme']['infra_line_added']!r} line: deployment-focused job, no line held cloud/infra skills")
     for label, f in (rep["scheme"].get("fill") or {}).items():
         out(f"  {label}: {f['fill']:.0%} of the line"
             + (f"; filled with {', '.join(f['added'])}" if f["added"] else "")

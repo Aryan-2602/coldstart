@@ -367,3 +367,22 @@ def test_a_line_that_runs_out_of_candidates_is_reported_short():
     scheme = {"Generative AI": [{"name": "LangChain", "source": "bank"}]}
     out, rep = F.fill_skill_lines(scheme, fill_cands(), FakeMeasure(), "LLM apps", "")
     assert [e["name"] for e in out["Generative AI"]] == ["LangChain"] and rep["Generative AI"]["short"]
+
+
+def test_deployment_jobs_get_an_infra_line_with_standard_spellings_and_no_part_duplicates():
+    from coldstart.resume.skills import Candidate
+    cands = fill_cands() + [Candidate("VLLM", "", "bank", type="framework", llm=True),
+                            Candidate("JavaScript/TypeScript", "", "bank", type="language")]
+    scheme = {"Languages": [{"name": "Python", "source": "bank"}, {"name": "TypeScript", "source": "bank"}],
+              "Generative AI": [{"name": "LangChain", "source": "bank"}]}
+    labels = ["Languages", "Machine Learning", "Generative AI", "Infrastructure/Cloud", "Cloud & Infra", "Databases"]
+    job = "Distyl deploys production AI systems for enterprises."
+    with_infra, label = F.add_infra_line(scheme, labels, cands, job)
+    assert label == "Infrastructure/Cloud" and list(with_infra)[-1] == "Infrastructure/Cloud"
+    assert F.add_infra_line(scheme, labels, cands, "We write papers about LLMs.")[1] is None   # not deployment-focused
+    out, rep = F.fill_skill_lines(with_infra, cands, FakeMeasure(), job, "Deployed on AWS with Docker")
+    infra = [e["name"] for e in out["Infrastructure/Cloud"]]
+    assert infra[:2] == ["AWS", "Docker"] or set(infra[:3]) >= {"AWS", "Docker"}
+    genai = {e["name"]: e for e in out["Generative AI"]}
+    assert "vLLM" in genai and genai["vLLM"]["renamed_from"] == "VLLM" and "VLLM" not in genai
+    assert "JavaScript/TypeScript" not in [e["name"] for e in out["Languages"]]          # TypeScript is listed

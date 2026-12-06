@@ -88,18 +88,55 @@ def skill_rank(c, job_text, page_text, deploy):
     return score
 
 
+# standard spellings that differ from a bank name only in case / punctuation (same_skill holds)
+STANDARD_SPELLING = {"vllm": "vLLM", "peft": "PEFT", "nodejs": "Node.js", "nextjs": "Next.js", "git": "Git",
+                     "pytorch": "PyTorch", "numpy": "NumPy", "mlflow": "MLflow", "langchain": "LangChain",
+                     "llamaindex": "LlamaIndex", "postgresql": "PostgreSQL", "mongodb": "MongoDB",
+                     "javascript": "JavaScript", "typescript": "TypeScript", "fastapi": "FastAPI"}
+
+
+def standard_name(name):
+    std = STANDARD_SPELLING.get(SK.alnum(name))
+    return std if std and SK.same_skill(std, name) else name
+
+
+def _parts(name):
+    return [p for p in re.split(r"\s*/\s*", name) if p]
+
+
+def add_infra_line(scheme, labels, cands, job_text, label_cfg=None, max_lines=SK.MAX_LINES):
+    """A deployment-focused job gets a cloud/infra line when no line can hold data/infra skills and
+    there's room for one (an allowed label that takes data/infra; "cloud" labels first)."""
+    if not DEPLOY_RE.search(job_text or "") or len(scheme) >= max_lines:
+        return scheme, None
+    if any("data_infra" in SK.label_types(l, label_cfg) for l in scheme):
+        return scheme, None
+    if not any(c.type == "data_infra" for c in cands):
+        return scheme, None
+    ok = [l for l in labels if "data_infra" in SK.label_types(l, label_cfg) and l not in scheme]
+    if not ok:
+        return scheme, None
+    label = sorted(ok, key=lambda l: (0 if "cloud" in l.lower() else 1, len(SK.label_types(l, label_cfg))))[0]
+    return {**scheme, label: []}, label
+
+
 def fill_skill_lines(scheme, cands, measure, job_text, page_text, label_cfg=None, target=SKILL_FILL):
     """Top up every line to >= target of its width with the next most relevant candidates of a type
     its label holds (dropping a skill never frees vertical space; skills are only dropped to stop a
     wrap). Returns (scheme, report {label: {fill, added, short}})."""
     deploy = bool(DEPLOY_RE.search(job_text or ""))
-    used = {SK._canon(e.get("renamed_from") or e["name"]) for es in scheme.values() for e in es}
-    used |= {SK._canon(e["name"]) for es in scheme.values() for e in es}
+    used = set()
+    for es in scheme.values():
+        for e in es:
+            for n in (e["name"], e.get("renamed_from") or e["name"]):
+                used.add(SK._canon(n))
+                used.update(SK._canon(p) for p in _parts(n))
     out, report = {}, {}
     for label, entries in scheme.items():
         entries = list(entries)
         names = [e["name"] for e in entries]
-        pool = [c for c in cands if SK._canon(c.name) not in used and SK.label_accepts(label, c.type, c.llm, label_cfg)]
+        pool = [c for c in cands if SK._canon(c.name) not in used and SK.label_accepts(label, c.type, c.llm, label_cfg)
+                and not any(SK._canon(p) in used for p in _parts(c.name))]
         pool.sort(key=lambda c: -skill_rank(c, job_text, page_text, deploy))
         added = []
         for c in pool:
@@ -107,15 +144,23 @@ def fill_skill_lines(scheme, cands, measure, job_text, page_text, label_cfg=None
             strong = skill_rank(c, job_text, page_text, deploy) >= 2.0
             if frac >= target and not strong:
                 continue
-            if not measure.skill_line_fits(label, names + [c.name]):
+            if any(SK._canon(p) in used for p in _parts(c.name)):
+                continue                                   # "JavaScript/TypeScript" next to "TypeScript"
+            shown = standard_name(c.name)
+            if not measure.skill_line_fits(label, names + [shown]):
                 continue
-            e = {"name": c.name, "source": c.source, "filled": True}
+            e = {"name": shown, "source": c.source, "filled": True}
+            if shown != c.name:
+                e["renamed_from"] = c.name
             if c.source == "evidence":
                 e["evidence"] = list(c.bullets)
             entries.append(e)
-            names.append(c.name)
-            added.append(c.name)
+            names.append(shown)
+            added.append(shown)
             used.add(SK._canon(c.name))
+            used.update(SK._canon(p) for p in _parts(c.name))
+        if not entries:
+            continue                                       # nothing of this type to show: no empty line
         out[label] = SK.order_by_job(entries, job_text)
         frac = measure.skill_line_fraction(label, [e["name"] for e in out[label]])
         report[label] = {"fill": round(frac, 3), "added": added, "short": frac < target}
@@ -199,7 +244,10 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
     if len(scheme) > len(tpl_layout.skills):
         raise GDocsError(f"{len(scheme)} skill lines but the template has {len(tpl_layout.skills)}")
     page_text = " ".join(B.plain(it["text"]) for items in sel["bullets"].values() for it in items)
-    scheme, skill_fill = fill_skill_lines(scheme, cands if cands is not None else SK.candidates(bank), measure,
+    all_cands = cands if cands is not None else SK.candidates(bank)
+    scheme, infra_label = add_infra_line(scheme, labels, all_cands, job_text, rc.get("skill_label_types"),
+                                         max_lines=len(tpl_layout.skills))
+    scheme, skill_fill = fill_skill_lines(scheme, all_cands, measure,
                                           job_text, page_text, rc.get("skill_label_types"))
 
     texts = {}
@@ -301,7 +349,7 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
                      "capacity_bottom": round(geometry.capacity, 1),
                      "fill": round((bottom - geometry.top) / (geometry.bottom - geometry.top), 3)},
         "scheme": {"chosen": {k: [e["name"] if isinstance(e, dict) else e for e in v] for k, v in scheme.items()},
-                   "considered": considered, "fill": skill_fill},
+                   "considered": considered, "fill": skill_fill, "infra_line_added": infra_label},
         "units": diff_units(tpl_layout, plan, blocks, full_bank),
         "widows": widows, "widow_rewrites": widow_log, "iterations": iterations, "template_only": template_only,
         "measure": {"bullet_width": round(widths.bullet, 1), "achievement_width": round(widths.achievement, 1)},
