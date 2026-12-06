@@ -71,10 +71,18 @@ def metrics(text):
                     return {w for w in (_word(x) for x in ws) if w and w not in STOP and w not in VERBS and len(w) > 2}
                 key = keyed(toks[max(0, i - 3):i]) | keyed(toks[i + 1:i + 3])
                 out.append((kind, value, frozenset(key)))
-            else:
-                nouns = {w for w in (_word(x) for x in toks[i + 1:i + 3]) if w and w not in STOP and len(w) > 1}
-                if nouns:
-                    out.append(("count", value, frozenset(nouns)))
+    # counts ("500+ nuclear energy and SMR-related documents", "8 interns"): what follows, across "and"
+    toks = [t.strip(".,;:()") for t in _tokens(text)]
+    for i, t in enumerate(toks):
+        m = UNIT_RE.match(t) if t and not _is_name(t) else None
+        if not m or m.group(2):
+            continue
+        nxt = toks[i + 1].lower() if i + 1 < len(toks) else ""
+        if nxt in ("%", "x", "×", "ms", "s", "seconds", "percent"):
+            continue
+        nouns = {w for w in (_word(x) for x in toks[i + 1:i + 6]) if w and w not in STOP and len(w) > 1}
+        if nouns:
+            out.append(("count", m.group(1).replace(",", ""), frozenset(nouns)))
     return out
 
 
@@ -146,9 +154,21 @@ def same_achievement(a, b):
     content words."""
     for kind, va, ka in metrics(a):
         for kind2, vb, kb in metrics(b):
-            if kind == kind2 and va == vb and ka & kb:
-                return True
+            if kind == kind2 and va == vb and (ka & kb or kind == "count" and float(va) >= 100):
+                return True                     # same result, or the same distinctive count (500+ documents)
     return overlap(a, b) >= SAME_ACHIEVEMENT
+
+
+def exclusive_pairs(bullets):
+    """{bullet id: {ids it must not share the page with}} (pairwise, not transitive: a bullet that
+    states two results excludes each version of either, but those versions don't exclude each other)."""
+    out = {b["id"]: set() for b in bullets}
+    for i, a in enumerate(bullets):
+        for b in bullets[i + 1:]:
+            if same_achievement(a["text"], b["text"]):
+                out[a["id"]].add(b["id"])
+                out[b["id"]].add(a["id"])
+    return out
 
 
 def achievement_groups(bullets):

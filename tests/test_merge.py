@@ -240,3 +240,12 @@ def test_items_deleted_from_the_bank_are_not_re_added_from_an_unchanged_pdf(tmp_
     changed = raw(agie=(LATENCY_25, LATENCY_REWORDED, NEW_AGIE, "Wrote 2 internal RAG demos"))
     third = run_merge(tmp_path, [("MLE Resume.pdf", changed)], bank=again.bank)
     assert "Wrote 2 internal RAG demos" in [B.plain(b["text"]) for _, b in B.bullet_index(third.bank).values()]
+
+
+def test_versions_of_one_achievement_are_recognised_across_resumes():
+    a = "Developed LLM-based NLP pipelines to semantically index insights from 500+ nuclear energy and SMR-related documents"
+    b = "Transformed 500+ SMR and nuclear energy policy documents into structured analytical datasets"
+    c = "Aggregated 10+ public funding sources into reproducible research pipelines, reducing manual analysis time by 60%"
+    assert C.same_achievement(a, b) and not C.same_achievement(a, c)
+    pairs = C.exclusive_pairs([{"id": "x", "text": a}, {"id": "y", "text": b}, {"id": "z", "text": c}])
+    assert pairs == {"x": {"y"}, "y": {"x"}, "z": set()}
