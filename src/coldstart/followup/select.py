@@ -111,7 +111,7 @@ def your_move(conn, today):
     terminal = tuple(S.TERMINAL)
     automated = (S.SENT, S.FOLLOWUP_1, S.FOLLOWUP_2)
     return conn.execute(
-        f"""SELECT l.id, l.company, c.name, l.state, l.mailbox, l.next_action_at FROM leads l
+        f"""SELECT l.id, l.company, c.name, c.email, l.state, l.mailbox, l.next_action_at FROM leads l
             LEFT JOIN contacts c ON c.id = l.contact_id
             WHERE l.next_action_at IS NOT NULL AND l.next_action_at <= ?
               AND l.state NOT IN ({','.join('?' * len(terminal))})

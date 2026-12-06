@@ -61,7 +61,7 @@ class Report:
         section("Skipped", [f"- {s.company} ({s.contact}): {s.reason}" for s in self.skipped])
         section("Replies and bounces found", [f"- {x}" for x in self.found])
         section("Marked no_reply", [f"- {x}" for x in self.no_reply])
-        section("Your move", [f"- {r['company']} ({r['name'] or '?'}): {r['state']}, due {r['next_action_at']}"
+        section("Your move", [f"- {r['company']} ({r['name'] or r['email']}): {r['state']}, due {r['next_action_at']}"
                               for r in self.your_move])
         if self.errors:
             section("Errors", [f"- {e}" for e in self.errors])
