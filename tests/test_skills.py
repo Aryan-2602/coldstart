@@ -233,7 +233,8 @@ def test_prompt_lists_candidates_with_evidence_and_line_budgets(rcfg):
     _, user = T.tailor_prompt(rcfg, bank, {"company": "Acme", "title": None}, JD, cands=SK.candidates(bank, kept))
     block = user.split("CANDIDATE SKILLS")[1]
     assert "- Pinecone  [source: evidence]  evidence: edumate-b1" in block
-    assert "Languages: (original line, 21 characters with its label;" in block and ") Python, Go" in block
+    assert "at most about 31 characters" in block and "  Languages: Python, Go" in block
+    assert "  Machine Learning: ml_method, framework" in block            # the configured mapping
     assert "- Go " not in block
 
 
@@ -303,3 +304,46 @@ def test_left_edge_may_follow_content_only_to_an_original_line_start():
     assert F.compare(o, r(35.2)) == []                       # the uneven bullet was left out
     assert F.compare(o, r(35.2), strict=True) != []
     assert F.compare(o, r(33.7)) != [] and F.compare(o, r(31.0)) != []
+
+
+
+# ---- skill types and labels (default mapping) ------------------------------------------------------
+
+def test_default_label_types_reject_skills_under_the_wrong_label():
+    bank = make_bank()
+    bank["skills"] += [{"name": "PostgreSQL", "category": "Languages", "level": "proficient"},
+                       {"name": "Reinforcement Learning", "category": "Machine Learning", "level": "proficient"},
+                       {"name": "LangChain", "category": "Generative AI", "level": "proficient"}]
+    _, kept, _ = evidence(bank)
+    cands = SK.candidates(bank, kept)
+    labels = SK.allowed_labels(bank) + ["Cloud & Infra"]
+    bad = [item("PostgreSQL", "Languages"), item("Pinecone", "Machine Learning", "evidence"),
+           item("Docker", "Generative AI")]
+    v, _ = SK.resolve(bank, cands, bad, labels=labels)
+    assert [x.rule for x in v] == ["skill_wrong_label"] * 3
+    assert "'PostgreSQL' is a data/infra skill; 'Languages' holds language" in str(v[0])
+    good = [item("Python", "Languages"), item("Reinforcement Learning", "Machine Learning"),
+            item("LangChain", "Generative AI")]
+    v, sec = SK.resolve(bank, cands, good, labels=labels)
+    assert v == [] and list(sec) == ["Languages", "Machine Learning", "Generative AI"]
+    v, sec = SK.resolve(bank, cands, [item("PostgreSQL", "Cloud & Infra"), item("Docker", "Cloud & Infra"),
+                                      item("Pinecone", "Cloud & Infra", "evidence")], labels=labels)
+    assert v == []
+    assert SK.label_accepts("Generative AI", "framework", True) and not SK.label_accepts("Generative AI", "framework", False)
+    assert SK.label_accepts("Systems & Tools", "tool", False) and SK.label_accepts("Libraries/Frameworks", "framework", False)
+
+
+def test_every_skill_gets_a_type_and_guesses_are_flagged(tmp_path):
+    bank = make_bank()
+    bank["skills"].append({"name": "Quantum Widgets", "category": "Tools", "level": "proficient"})
+    bank["skills"][0]["type"] = "language"                    # already set: kept
+    got = SK.assign_types(bank)
+    by = {n: (t, c) for n, t, c in got}
+    assert "Python" not in by and by["PyTorch"] == ("framework", True) and by["Docker"] == ("data_infra", True)
+    assert by["Quantum Widgets"][1] is False
+    assert all(s.get("type") in SK.TYPES for s in bank["skills"])
+    B.save(bank, tmp_path / "bank.yaml")
+    notes = B.comments_of(tmp_path / "bank.yaml")
+    assert notes[(("skills", "Quantum Widgets"), "type")] == "type guessed: check it"
+    assert (("skills", "PyTorch"), "type") not in notes
+    assert B.check(B.load(tmp_path / "bank.yaml")) == []

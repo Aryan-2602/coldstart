@@ -35,6 +35,9 @@ class FakeMeasure:
     def skill_line_fits(self, label, names):
         return len(label + ": " + ", ".join(names)) <= 40
 
+    def skill_line_fraction(self, label, names):
+        return len(label + ": " + ", ".join(names)) / 40
+
 
 def b(i, t):
     return {"id": i, "text": t, "tags": [], "numbers": B.numbers(t)}
@@ -329,3 +332,38 @@ def test_a_long_highly_relevant_bullet_beats_several_short_weak_ones():
     O.value_units(blocks, [], {})
     plan = O.solve(blocks, skill_lines=0, line_range=(4, 4), max_projects=1)
     assert plan.projects == ["inferno"]
+
+
+
+# ---- skills lines are filled, never left short --------------------------------------------------------
+
+def fill_cands():
+    from coldstart.resume.skills import Candidate
+    def c(n, t, llm=False, src="bank"):
+        return Candidate(n, "", src, type=t, llm=llm, level="proficient")
+    return [c("Python", "language"), c("Go", "language"), c("Java", "language"), c("SQL", "language"),
+            c("TypeScript", "language"), c("C++", "language"),
+            c("AWS", "data_infra"), c("GCP", "data_infra"), c("Docker", "data_infra"), c("Redis", "data_infra"),
+            c("PostgreSQL", "data_infra"), c("LangChain", "framework", True), c("Flask", "framework"),
+            c("Pinecone", "data_infra", src="evidence")]
+
+
+def test_a_short_skills_line_is_filled_with_the_next_relevant_candidates_of_its_type():
+    scheme = {"Languages": [{"name": "Python", "source": "bank"}],
+              "Cloud & Infra": [{"name": "Redis", "source": "bank"}]}
+    out, rep = F.fill_skill_lines(scheme, fill_cands(), FakeMeasure(),
+                                  "We deploy production AI systems on GCP.", "Deployed on AWS with Docker")
+    langs = [e["name"] for e in out["Languages"]]
+    assert langs[0] == "Python" and set(langs) <= {"Python", "Go", "Java", "SQL", "TypeScript", "C++"}
+    assert rep["Languages"]["fill"] >= 0.85 and not rep["Languages"]["short"]
+    infra = [e["name"] for e in out["Cloud & Infra"]]
+    # deployment-focused: GCP (named by the job) first, then AWS/Docker (on the page)
+    assert infra[0] == "GCP" and {"AWS", "Docker"} <= set(infra)
+    assert "PostgreSQL" not in langs and "Flask" not in infra and "LangChain" not in infra   # types respected
+    assert all(FakeMeasure().skill_line_fits(l, [e["name"] for e in es]) for l, es in out.items())
+
+
+def test_a_line_that_runs_out_of_candidates_is_reported_short():
+    scheme = {"Generative AI": [{"name": "LangChain", "source": "bank"}]}
+    out, rep = F.fill_skill_lines(scheme, fill_cands(), FakeMeasure(), "LLM apps", "")
+    assert [e["name"] for e in out["Generative AI"]] == ["LangChain"] and rep["Generative AI"]["short"]

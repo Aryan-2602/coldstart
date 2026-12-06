@@ -72,7 +72,10 @@ write new content.
   give category, name and source (bank | evidence, as listed).
     * ADD evidence skills the job asks for or that fit it; REMOVE the ones least relevant to the job;
       put skills the job names first in each category.
-    * each category must still fit on ONE line: keep it no longer than the original line's characters.
+    * each line's label decides which skill TYPES it may hold (see LABELS): never put a skill under a
+      label for another type (PostgreSQL is not a Language, Pinecone is not Machine Learning, Docker is
+      not Generative AI). Pick the 1-3 labels whose types best cover what the job needs.
+    * each line must still fit on ONE line: keep it no longer than the original line's characters.
     * RENAME only to fix spelling, casing or the standard name of the SAME skill, and then give
       renamed_from = the candidate's name exactly (VLLM -> vLLM, PeFT -> PEFT, Node,js -> Node.js;
       "LLM Fine-Tuning" -> "Fine-tuning (QLoRA, PEFT)" only because QLoRA and PeFT are candidates).
@@ -162,8 +165,22 @@ def new_terms(original, rewrite, vocab):
     return out
 
 
+def _same_but_period(a, b):
+    return B.FINAL_PERIOD_RE.sub("", a.rstrip()) == B.FINAL_PERIOD_RE.sub("", b.rstrip())
+
+
+def house_style(bank, sel):
+    """Bullets from other resumes take the standard resume's final punctuation (in place)."""
+    idx = {bid: b for bid, (_, b) in B.bullet_index(bank).items()}
+    for items in sel["bullets"].values():
+        for it in items:
+            if it["bank_id"] in idx:
+                it["text"] = B.house_style(bank, idx[it["bank_id"]], it["text"])
+    return sel
+
+
 def rewrite_violations(bank_id, original, rewrite, vocab):
-    if rewrite.strip() == original.strip():
+    if rewrite.strip() == original.strip() or _same_but_period(original, rewrite):
         return []
     out = []
     bold = [norm(x) for x in B.markup_bold(original)]
@@ -295,12 +312,15 @@ def selection_checks(cfg, bank, sel, source_text, cands=None):
     for eid in exps:
         if not sel["bullets"].get(eid):
             out.append(Violation("role_without_bullets", f"{eid}: choose 1 to {max_b} bullets"))
+    for bid in B.punctuation_violations(bank, sel):
+        out.append(Violation("trailing_period", f"{bid}: the standard resume's bullets don't end with a period"))
     if not sel["skills"]:
         out.append(Violation("no_skills", "rebuild the skills section from CANDIDATE SKILLS"))
     else:
         cands = SK.candidates(bank) if cands is None else cands
         out += SK.resolve(bank, cands, sel["skills"], job_text=source_text, missing=missing, vocab=vocab,
-                          labels=SK.allowed_labels(bank, rc.get("skill_labels")))[0]
+                          labels=SK.allowed_labels(bank, rc.get("skill_labels")),
+                          label_cfg=rc.get("skill_label_types"))[0]
     return out, gaps
 
 
@@ -319,7 +339,8 @@ def complete(bank, sel, cfg, cands=None, source_text=""):
     if isinstance(sel["skills"], list):
         cands = SK.candidates(bank) if cands is None else cands
         sel["skills"] = SK.resolve(bank, cands, sel["skills"], job_text=source_text, vocab=vocab_for(bank, []),
-                                   labels=SK.allowed_labels(bank, cfg["resume"].get("skill_labels")))[1]
+                                   labels=SK.allowed_labels(bank, cfg["resume"].get("skill_labels")),
+                                   label_cfg=cfg["resume"].get("skill_label_types"))[1]
     return sel
 
 
@@ -329,7 +350,8 @@ def rewritten(bank, sel):
     idx.update({a["id"]: a["text"] for a in bank.get("achievements") or []})
     return [(it["bank_id"], B.plain(idx[it["bank_id"]]), B.plain(it["text"]))
             for items in sel["bullets"].values() for it in items
-            if it["bank_id"] in idx and it["text"].strip() != idx[it["bank_id"]].strip()]
+            if it["bank_id"] in idx and it["text"].strip() != idx[it["bank_id"]].strip()
+            and not _same_but_period(it["text"], idx[it["bank_id"]])]
 
 
 def judge_check(judge, bank, sel, source_text):
@@ -457,7 +479,8 @@ def tailor_prompt(cfg, bank, lead, src, feedback=None, cands=None):
                                   categories=" / ".join(SK.allowed_labels(bank, rc.get("skill_labels"))))
     user = (f"COMPANY: {lead['company']}\nRECIPIENT TITLE: {lead['title'] or 'unknown'}\n\n"
             f"JOB:\n{src}\n\nBULLET BANK:\n{bank_block(bank)}\n\n"
-            f"CANDIDATE SKILLS (by original category; nothing else may be listed):\n{SK.candidates_block(bank, cands)}")
+            f"CANDIDATE SKILLS (nothing else may be listed):\n"
+            f"{SK.candidates_block(bank, cands, SK.allowed_labels(bank, rc.get('skill_labels')), rc.get('skill_label_types'))}")
     if feedback:
         prev, problems = feedback
         user += ("\n\nYOUR PREVIOUS SELECTION FAILED REVIEW. Previous output:\n" + json.dumps(prev, ensure_ascii=False)
@@ -479,7 +502,7 @@ def tailor_lead(cfg, bank, lead, src, writer, judge=None, *, sleep=None, cands=N
         fatal = transient = None
         try:
             out = writer.complete_json(system, user, TAILOR_SCHEMA)
-            sel = normalize(out)
+            sel = house_style(bank, normalize(out))
         except LLMConfigError as e:
             fatal, a = e, Attempt(n, "error", verdict=Verdict([Violation("writer_api_error", str(e))]))
         except LLMTransientError as e:

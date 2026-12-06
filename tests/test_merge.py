@@ -249,3 +249,27 @@ def test_versions_of_one_achievement_are_recognised_across_resumes():
     assert C.same_achievement(a, b) and not C.same_achievement(a, c)
     pairs = C.exclusive_pairs([{"id": "x", "text": a}, {"id": "y", "text": b}, {"id": "z", "text": c}])
     assert pairs == {"x": {"y"}, "y": {"x"}, "z": set()}
+
+
+# ---- punctuation: the standard resume's convention ---------------------------------------------------
+
+def test_bullets_from_other_resumes_drop_the_final_period_and_the_critic_asserts_it(rcfg, tmp_path):
+    m = run_merge(tmp_path, [("MLE Resume.pdf", raw(agie=(NEW_AGIE + ".",), convexia=()))])
+    bank = m.bank
+    new = by_text(bank, NEW_AGIE + ".")
+    assert B.standard_final_period(bank) is False
+    assert B.house_style(bank, new, new["text"]) == NEW_AGIE
+    assert B.house_style(bank, new, "Cut costs by **28%.**") == "Cut costs by **28%**"
+    assert B.house_style(bank, new, "Scaled on AWS Fargate..") == "Scaled on AWS Fargate"
+    main = next(b for _, b in B.bullet_index(bank).values() if b["id"] == "agie-b1")
+    assert B.house_style(bank, main, "Kept as written.") == "Kept as written."      # standard resume: untouched
+    new["reviewed"] = True
+    out = {"title_choice": [], "bullets": [{"section_id": "agie", "bank_id": new["id"], "text": new["text"]}],
+           "projects": [], "skills": ["Python"], "jd_keywords": [], "gaps": []}
+    v, _ = T.selection_checks(rcfg, B.eligible(bank), T.normalize(out), "Python")
+    assert "trailing_period" in [x.rule for x in v]
+    fixed = T.house_style(B.eligible(bank), T.normalize(out))
+    assert fixed["bullets"]["agie"][0]["text"] == NEW_AGIE
+    v, _ = T.selection_checks(rcfg, B.eligible(bank), fixed, "Python")
+    assert "trailing_period" not in [x.rule for x in v]
+    assert T.rewrite_violations(new["id"], new["text"], NEW_AGIE, set()) == []      # not a rephrase

@@ -324,6 +324,8 @@ def check(bank):
         need(s, ["name", "category"], w)
         if not isinstance(s, dict):
             continue
+        if "type" in s and s["type"] not in ("language", "framework", "ml_method", "data_infra", "tool"):
+            p.append(f"{w} ({s.get('name')}): type must be language | framework | ml_method | data_infra | tool")
         if s.get("level") not in LEVELS:
             p.append(f"{w} ({s.get('name')}): level must be one of {', '.join(LEVELS)}")
         n = str(s.get("name", "")).lower()
@@ -396,6 +398,48 @@ def pending(bank, conflicts=(), comments=None):
     for c in conflicts or []:
         if not c.get("chosen"):
             out.append(("conflict", c["id"], f"{len(c['items'])} versions in {c['section']}", None))
+    return out
+
+
+FINAL_PERIOD_RE = re.compile(r"\.+(?=(?:\*\*)?\s*$)")
+
+
+def from_standard(bank, item):
+    main = bank.get("main_source")
+    return not main or item.get("source") in (None, main) or main in (item.get("also_in") or [])
+
+
+def ends_with_period(text):
+    return bool(FINAL_PERIOD_RE.search(text.rstrip()))
+
+
+def standard_final_period(bank):
+    """Does the standard resume end its bullets with a period? (majority of its bullets)"""
+    main = [b for _, b in bullet_index(bank).values() if from_standard(bank, b)]
+    with_p = sum(ends_with_period(plain(b["text"])) for b in main)
+    return with_p * 2 > len(main)
+
+
+def house_style(bank, item, text):
+    """`text` with its final punctuation in the standard resume's convention (for bullets taken from
+    other resumes; the standard resume's own bullets are left exactly as Aryan wrote them)."""
+    if from_standard(bank, item) or standard_final_period(bank):
+        return text
+    return FINAL_PERIOD_RE.sub("", text.rstrip())
+
+
+def punctuation_violations(bank, sel):
+    """Selected bullets from other resumes that break the standard resume's final-punctuation convention."""
+    if standard_final_period(bank):
+        return []
+    idx = {bid: b for bid, (_, b) in bullet_index(bank).items()}
+    idx.update({a["id"]: a for a in bank.get("achievements") or []})
+    out = []
+    items = [it for its in (sel.get("bullets") or {}).values() for it in its] + list(sel.get("achievements") or [])
+    for it in items:
+        b = idx.get(it["bank_id"])
+        if b is not None and not from_standard(bank, b) and ends_with_period(it["text"]):
+            out.append(it["bank_id"])
     return out
 
 

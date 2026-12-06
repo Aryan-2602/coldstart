@@ -13,6 +13,7 @@
 import io
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -58,9 +59,67 @@ class Measure:
         ws = L.wrap(L.spans_of_markup(markup), w)
         return len(ws), ws[-1] / w
 
+    def skill_line_width(self, label, names):
+        return L.text_width(label + ":", bold=True) + L.text_width(" " + ", ".join(names))
+
     def skill_line_fits(self, label, names):
-        width = L.text_width(label + ":", bold=True) + L.text_width(" " + ", ".join(names))
-        return width <= self.skills - 0.5
+        return self.skill_line_width(label, names) <= self.skills - 0.5
+
+    def skill_line_fraction(self, label, names):
+        return self.skill_line_width(label, names) / self.skills
+
+
+SKILL_FILL = 0.85
+DEPLOY_RE = re.compile(r"deploy|production|infrastructure|\bcloud\b|\bscal|platform|mlops|operationali[sz]|"
+                       r"\bops\b|reliab|kubernetes|serving", re.I)
+
+
+def skill_rank(c, job_text, page_text, deploy):
+    """How relevant a candidate skill is to this job and this page (higher first)."""
+    score = 0.0
+    if SK.has_term(job_text, c.name):
+        score += 3.0                                   # the job names it
+    if deploy and c.type == "data_infra":
+        score += 2.0                                   # cloud / infra for a deployment-focused company
+    hits = sum(1 for _ in re.finditer(r"(?<![A-Za-z0-9])" + re.escape(c.name.lower()) + r"(?![A-Za-z0-9])",
+                                      page_text.lower()))
+    score += 0.5 * min(hits, 2)                        # the page's own bullets name it
+    score += 0.2 if c.level == "expert" else 0.0
+    return score
+
+
+def fill_skill_lines(scheme, cands, measure, job_text, page_text, label_cfg=None, target=SKILL_FILL):
+    """Top up every line to >= target of its width with the next most relevant candidates of a type
+    its label holds (dropping a skill never frees vertical space; skills are only dropped to stop a
+    wrap). Returns (scheme, report {label: {fill, added, short}})."""
+    deploy = bool(DEPLOY_RE.search(job_text or ""))
+    used = {SK._canon(e.get("renamed_from") or e["name"]) for es in scheme.values() for e in es}
+    used |= {SK._canon(e["name"]) for es in scheme.values() for e in es}
+    out, report = {}, {}
+    for label, entries in scheme.items():
+        entries = list(entries)
+        names = [e["name"] for e in entries]
+        pool = [c for c in cands if SK._canon(c.name) not in used and SK.label_accepts(label, c.type, c.llm, label_cfg)]
+        pool.sort(key=lambda c: -skill_rank(c, job_text, page_text, deploy))
+        added = []
+        for c in pool:
+            frac = measure.skill_line_fraction(label, names)
+            strong = skill_rank(c, job_text, page_text, deploy) >= 2.0
+            if frac >= target and not strong:
+                continue
+            if not measure.skill_line_fits(label, names + [c.name]):
+                continue
+            e = {"name": c.name, "source": c.source, "filled": True}
+            if c.source == "evidence":
+                e["evidence"] = list(c.bullets)
+            entries.append(e)
+            names.append(c.name)
+            added.append(c.name)
+            used.add(SK._canon(c.name))
+        out[label] = SK.order_by_job(entries, job_text)
+        frac = measure.skill_line_fraction(label, [e["name"] for e in out[label]])
+        report[label] = {"fill": round(frac, 3), "added": added, "short": frac < target}
+    return out, report
 
 
 def base_lines(layout, geometry):
@@ -116,7 +175,8 @@ def diff_units(layout, plan, blocks, full_bank):
 
 def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path, original_pdf, base_pdf,
                      main_source, job_text, keywords, fidelity=FID.check, ats=None, out=print,
-                     measure_factory=Measure, export_check=measure_pdf, widow_rewriter=None, geometry=None):
+                     measure_factory=Measure, export_check=measure_pdf, widow_rewriter=None, geometry=None,
+                     cands=None):
     g = Guarded(client, rc["template_doc_id"])
     template = g.get(g.template_id)                    # read-only
     fonts = template_fonts(template)
@@ -138,11 +198,16 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
         raise GDocsError("no skills scheme keeps every skill the job names on one line each")
     if len(scheme) > len(tpl_layout.skills):
         raise GDocsError(f"{len(scheme)} skill lines but the template has {len(tpl_layout.skills)}")
+    page_text = " ".join(B.plain(it["text"]) for items in sel["bullets"].values() for it in items)
+    scheme, skill_fill = fill_skill_lines(scheme, cands if cands is not None else SK.candidates(bank), measure,
+                                          job_text, page_text, rc.get("skill_label_types"))
 
     texts = {}
     for items in sel["bullets"].values():
         for it in items:
             texts[it["bank_id"]] = it["text"]
+    for bid, (_, b) in B.bullet_index(bank).items():       # other resumes' bullets: house punctuation
+        texts[bid] = B.house_style(bank, b, texts.get(bid, b["text"]))
     scores = dict(sel.get("scores") or {})
     for items in sel["bullets"].values():           # anything the LLM picked but didn't score
         for k, it in enumerate(items):
@@ -170,7 +235,8 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
             items = [(u.bank_id, u.text, "achievement" if u.section == "achievements" else "bullet")
                      for u in first.units() if u.widow]
             accepted, widow_log = widow_rewriter(items, measure)
-            texts.update(accepted)
+            idx = B.bullet_index(bank)
+            texts.update({bid: B.house_style(bank, idx[bid][1], t) if bid in idx else t for bid, t in accepted.items()})
 
     folder = g.folder(rc["out_folder_name"])
     iterations, rng = [], (lo, hi)
@@ -180,6 +246,9 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
             if plan is None:
                 raise GDocsError(f"no selection fills {rng[0]}-{rng[1]} lines")
             selection = selection_from(plan, sel, scheme)
+            bad = B.punctuation_violations(full_bank, selection)
+            if bad:
+                raise GDocsError(f"bullets break the standard resume's punctuation: {bad}")
             doc_id = g.copy(g.template_id, doc_name(company, day), folder)
             layout = map_layout(g.get(doc_id), full_bank, main_source)
             if layout.problems:
@@ -232,7 +301,7 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
                      "capacity_bottom": round(geometry.capacity, 1),
                      "fill": round((bottom - geometry.top) / (geometry.bottom - geometry.top), 3)},
         "scheme": {"chosen": {k: [e["name"] if isinstance(e, dict) else e for e in v] for k, v in scheme.items()},
-                   "considered": considered},
+                   "considered": considered, "fill": skill_fill},
         "units": diff_units(tpl_layout, plan, blocks, full_bank),
         "widows": widows, "widow_rewrites": widow_log, "iterations": iterations, "template_only": template_only,
         "measure": {"bullet_width": round(widths.bullet, 1), "achievement_width": round(widths.achievement, 1)},

@@ -109,6 +109,9 @@ class Candidate:
     category: str
     source: str                                       # bank | evidence
     bullets: list = field(default_factory=list)       # evidence bullet ids
+    type: str = ""                                    # language | framework | ml_method | data_infra | tool
+    llm: bool = False                                 # a framework/library built for LLMs
+    level: str = ""
 
 
 def bullet_texts(bank):
@@ -229,7 +232,7 @@ def is_stale(path, bank_sha256):
 
 def candidates(bank, evidence=()):
     """Bank skills (not familiar) then evidenced skills (not in the bank at all)."""
-    out = [Candidate(s["name"], s.get("category"), "bank") for s in bank.get("skills") or []
+    out = [Candidate(s["name"], s.get("category"), "bank", level=s.get("level", "")) for s in bank.get("skills") or []
            if s.get("level") != "familiar"]
     for e in evidence:
         b = bank_skill_for(bank, e["name"])
@@ -240,6 +243,8 @@ def candidates(bank, evidence=()):
             hit.bullets += [i for i in e["bullets"] if i not in hit.bullets]
         elif b is None:
             out.append(Candidate(e["name"], e["category"], "evidence", list(e["bullets"])))
+    for c in out:
+        c.type, c.llm = skill_type(bank, c.name)
     return out
 
 
@@ -247,19 +252,28 @@ def find(cands, name):
     return next((c for c in cands if same_skill(c.name, name or "")), None)
 
 
-def candidates_block(bank, cands):
-    """The tailor prompt's view: per original category, the original line's length budget and its
-    candidates (bank skills, then evidenced ones with the bullets that name them)."""
-    lines = []
+def candidates_block(bank, cands, labels=None, label_cfg=None):
+    """The tailor prompt's view: the original lines (with their length), which skill types each
+    allowed label may hold, and every candidate grouped by type (with the bullets that evidence it)."""
     orig = original_lines(bank)
-    for cat in categories(bank):
-        lines.append(f"{cat}: (original line, {len(line_text(cat, orig[cat]))} characters with its label; the "
-                     f"new line must fit on ONE line: at most about {line_budgets(bank)[cat]}) {', '.join(orig[cat])}")
-        for c in cands:
-            if c.category != cat:
-                continue
+    labels = labels or categories(bank)
+    lines = ["ORIGINAL LINES (each new line must fit on ONE line, at most about "
+             f"{max(line_budgets(bank).values(), default=120)} characters with its label):"]
+    lines += [f"  {cat}: {', '.join(ns)}" for cat, ns in orig.items()]
+    lines.append("LABELS and the skill types each may hold (a skill under any other label is rejected):")
+    for lab in labels:
+        ts = label_types(lab, label_cfg)
+        lines.append(f"  {lab}: " + (", ".join(f"{t}{' (built for LLMs only)' if o else ''}" for t, o in ts.items())
+                                     or "any"))
+    lines.append("CANDIDATES by type:")
+    for t in TYPES:
+        cs = [c for c in cands if c.type == t]
+        if not cs:
+            continue
+        lines.append(f"  {t}:")
+        for c in cs:
             ev = f"  evidence: {', '.join(c.bullets)}" if c.bullets else ""
-            lines.append(f"  - {c.name}  [source: {c.source}]{ev}")
+            lines.append(f"    - {c.name}  [source: {c.source}{'; for LLMs' if c.llm else ''}]{ev}")
     return "\n".join(lines)
 
 
@@ -303,7 +317,7 @@ def _added_tools(old, new, vocab):
     return [t for t in new_terms(old, new, vocab) if alnum(t)]
 
 
-def resolve(bank, cands, items, *, job_text="", missing=(), vocab=(), labels=None):
+def resolve(bank, cands, items, *, job_text="", missing=(), vocab=(), labels=None, label_cfg=None):
     """Check the LLM's skills items [{category, name, source?, renamed_from?}] against the candidates.
 
     Returns (violations, section) where section = {category: [{name, source, renamed_from?, evidence?}]}
@@ -350,6 +364,11 @@ def resolve(bank, cands, items, *, job_text="", missing=(), vocab=(), labels=Non
                 continue
         if base.name in used:
             out.append(Violation("duplicate_skill", f"{base.name!r} is listed twice"))
+            continue
+        if base.type and not label_accepts(cat, base.type, base.llm, label_cfg):
+            want = ", ".join(f"{t}{' (for LLMs)' if o else ''}" for t, o in label_types(cat, label_cfg).items())
+            out.append(Violation("skill_wrong_label", f"{name!r} is a {base.type.replace('_', '/')}"
+                                 f"{' (LLM)' if base.llm else ''} skill; {cat!r} holds {want}"))
             continue
         used.add(base.name)
         entry = {"name": name, "source": base.source}
@@ -418,4 +437,113 @@ def diff(bank, section, evidence=()):
             "removed": [o for o in orig.get(cat, []) if not any(same_skill(o, b) for b in bases)],
             "renamed": [(e["renamed_from"], e["name"]) for e in es if e.get("renamed_from")],
         }
+    return out
+
+
+# ---- skill types: which label may hold which skill ----------------------------------------------
+
+TYPES = ("language", "framework", "ml_method", "data_infra", "tool")
+# name (alnum) -> (type, built for LLMs?, certain?)
+_T = {}
+
+
+def _reg(type_, names, llm=False, certain=True):
+    for n in names:
+        _T[alnum(n)] = (type_, llm, certain)
+
+
+_reg("language", ["Python", "Java", "C++", "C", "C#", "TypeScript", "JavaScript", "JavaScript/TypeScript", "Rust",
+                  "Go", "Golang", "Scala", "Kotlin", "Swift", "R", "SQL", "Bash", "MATLAB", "Julia"])
+_reg("language", ["GraphQL"], certain=False)
+_reg("framework", ["React", "Next.js", "Node.js", "Node,js", "FastAPI", "Flask", "Django", "NumPy", "Pandas",
+                   "Scikit-learn", "TensorFlow", "PyTorch", "Keras", "JAX", "Matplotlib", "Seaborn",
+                   "Matplotlib/Seaborn", "Statsmodels", "SHAP", "XGBoost", "LightGBM", "OpenCV", "Spark", "PySpark",
+                   "Streamlit"])
+_reg("framework", ["LangChain", "LangGraph", "LlamaIndex", "Transformers", "HuggingFace Transformers", "PEFT", "PeFT",
+                   "vLLM", "VLLM", "DSPy", "Dialogflow", "Cohere", "OpenAI API"], llm=True)
+_reg("framework", ["MCP", "Ollama"], llm=True, certain=False)
+_reg("framework", ["Triton", "CUDA", "backend (FastAPI, Flask, Django)"], certain=False)
+_reg("ml_method", ["Multi-Agent Systems", "LLM Fine-Tuning", "Fine-tuning", "Reinforcement Learning",
+                   "Hyperparameter Tuning", "QLoRA", "LoRA", "PPO", "SAC", "RAG", "OCR", "RLHF", "DPO",
+                   "Deep Learning", "NLP", "Computer Vision", "Speculative Decoding", "Quantization"])
+_reg("ml_method", ["MLOps"], certain=False)
+_reg("data_infra", ["PostgreSQL", "MySQL", "MongoDB", "Redis", "NoSQL", "NoSQL databases", "Vector Databases",
+                    "Pinecone", "Chroma", "FAISS", "Weaviate", "AWS", "GCP", "Azure", "Vertex AI", "Docker",
+                    "Kubernetes", "Terraform", "CI/CD", "CI/CD (GitHub Actions, Jenkins)", "Kafka", "Databricks",
+                    "Snowflake", "Airflow", "BigQuery", "S3"])
+_reg("data_infra", ["Data Pipelines"], certain=False)
+_reg("tool", ["git", "Linux", "Claude Code", "Cursor", "MLflow", "Weights & Biases", "Jupyter", "GitHub Actions"])
+_reg("tool", ["REST API’s", "REST APIs"], certain=False)
+
+
+def guess_type(name):
+    """(type, llm, certain) for a skill name: the table, else a cautious guess (certain=False)."""
+    hit = _T.get(alnum(name))
+    if hit:
+        return hit
+    n = name.lower()
+    if any(w in n for w in ("database", "cloud", "aws", "sql", "kubernetes", "pipeline", "infra")):
+        return ("data_infra", False, False)
+    if any(w in n for w in ("learning", "tuning", "model", "retrieval", "agent")):
+        return ("ml_method", False, False)
+    if any(w in n for w in ("llm", "gpt", "lang")):
+        return ("framework", True, False)
+    return ("tool", False, False)
+
+
+def skill_type(bank, name):
+    """(type, llm) from bank.yaml's `type` (and `llm`) when set, else the table/guess."""
+    s = next((s for s in bank.get("skills") or [] if same_skill(s["name"], name)), None)
+    if s and s.get("type") in TYPES:
+        return s["type"], bool(s.get("llm"))
+    t, llm, _ = guess_type(name)
+    return t, llm
+
+
+def label_types(label, configured=None):
+    """Which skill types a skills-line label may hold: a set of (type, llm-only?) predicates as
+    {type: llm_only}. "A & B" labels take the union."""
+    if configured and label in configured:
+        return {t: False for t in configured[label]}
+    out = {}
+    for part in re.split(r"\s*(?:&|/|,|\band\b)\s*", label.lower()):
+        p = part.strip()
+        if not p:
+            continue
+        if "language" in p:
+            out["language"] = False
+        if p in ("ml", "machine learning") or "machine learning" in p or p == "ai/ml":
+            out["ml_method"] = False
+        if "generative" in p or "genai" in p or "llm" in p:
+            out.setdefault("framework", True)              # frameworks built for LLMs only
+        if "framework" in p or "librar" in p:
+            out["framework"] = False
+        if any(w in p for w in ("infra", "cloud", "database", "devops", "data", "mlops", "platform")):
+            out["data_infra"] = False
+        if "tool" in p or "system" in p:
+            out["tool"] = False
+            out.setdefault("data_infra", False)
+    return out
+
+
+def label_accepts(label, type_, llm, configured=None):
+    ok = label_types(label, configured)
+    if not ok:
+        return True                                   # a label we can't read: don't block it
+    return type_ in ok and (not ok[type_] or llm)
+
+
+def assign_types(bank):
+    """Give every bank skill without a `type` one from the table/guess. Returns [(name, type, certain)]."""
+    out = []
+    for s in bank.get("skills") or []:
+        if s.get("type") in TYPES:
+            continue
+        t, llm, certain = guess_type(s["name"])
+        s["type"] = t
+        if llm:
+            s["llm"] = True
+        if not certain:
+            s["_comments"] = {"type": "type guessed: check it"}
+        out.append((s["name"], t, certain))
     return out

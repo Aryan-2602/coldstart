@@ -482,6 +482,14 @@ def _resume_check(a, conn, cfg, rc):
     print(f"{rc['bank_path']}: valid; reviewed: {str(bank['reviewed']).lower()}")
     if not bank["reviewed"]:
         print(B.REVIEW_MSG)
+    from .resume import skills as SK
+    typed = SK.assign_types(bank)
+    if typed:
+        B.save(bank, rc["bank_path"])
+        print(f"typed {len(typed)} skill(s) (language | framework | ml_method | data_infra | tool):")
+        for name, t, certain in typed:
+            print(f"  {name}: {t}" + ("" if certain else "   <- a guess: check it (marked in bank.yaml)"))
+        bank = B.load(rc["bank_path"])
     return _resume_evidence(a, cfg, rc, bank)
 
 
@@ -771,7 +779,7 @@ def _resume_tailor(a, conn, cfg, rc):
                                         company=lead["company"], day=_date.today(), out_path=path,
                                         original_pdf=original, base_pdf=base_pdf, main_source=original.name,
                                         job_text=src, keywords=(final.gaps or {}).get("keywords", []),
-                                        widow_rewriter=widows)
+                                        widow_rewriter=widows, cands=cands)
             sel, gdoc_id, problems = res.selection, res.doc_id, res.problems
             critic["optimizer"] = res.report
             _print_optimizer(res.report)
@@ -815,6 +823,10 @@ def _print_optimizer(rep, out=print):
     out(f"Page: {c['lines']} lines (template {c['base_lines']}, allowed {c['line_range'][0]}-{c['line_range'][1]}); "
         f"bottom {c['bottom']}pt of {c['capacity_bottom']}pt (min {c['min_bottom']}pt), {c['fill']:.1%} full")
     out("Skills scheme: " + " | ".join(f"{k}: {', '.join(v)}" for k, v in rep["scheme"]["chosen"].items()))
+    for label, f in (rep["scheme"].get("fill") or {}).items():
+        out(f"  {label}: {f['fill']:.0%} of the line"
+            + (f"; filled with {', '.join(f['added'])}" if f["added"] else "")
+            + ("  (ran out of candidates of this type)" if f["short"] else ""))
     other = [f"{'+'.join(l)} ({n} lines, {'ok' if ok else 'drops a JD skill'})"
              for l, n, _, ok in rep["scheme"]["considered"] if l != list(rep["scheme"]["chosen"])]
     if other:

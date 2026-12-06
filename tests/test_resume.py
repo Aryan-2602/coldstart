@@ -98,7 +98,11 @@ JUDGE_OK = {"bullets": [{"bank_id": "agie-b1", "meaning_preserved": {"score": 5,
 def rcfg(cfg, tmp_path):
     cfg["resume"].update({"bank_path": str(tmp_path / "bank.yaml"), "out_dir": str(tmp_path / "out"),
                           "suggestions_path": str(tmp_path / "sugg.yaml"), "template": str(tmp_path / "none.typ"),
-                          "renderer": "typst"})
+                          "renderer": "typst",
+                          # the fixture bank files vLLM/PyTorch under Machine Learning and Docker under
+                          # Generative AI; the default label->type mapping is tested in test_skills
+                          "skill_label_types": {"Languages": ["language"], "Machine Learning": ["ml_method", "framework"],
+                                                "Generative AI": ["framework", "data_infra"]}})
     return cfg
 
 
