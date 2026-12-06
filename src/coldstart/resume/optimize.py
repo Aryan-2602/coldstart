@@ -3,6 +3,8 @@
 Units, each with a predicted line count (layout.py) and a value:
   - skill lines: a scheme of 1-3 lines (choose_scheme), chosen first: the one that frees the most
     lines without dropping a skill the job names
+  - alternatives of one achievement (the bank keeps versions from several resumes) are grouped
+    (contradict.same_achievement): at most one version per group is on the page
   - role blocks: header + title (2 lines) + 1..max_bullets_per_role bullets; every role on the
     template resume is always shown with >= 1 bullet; other (approved) roles may be added; roles are
     in reverse-chronological order
@@ -43,6 +45,7 @@ class Unit:
     score: float
     value: float = 0.0
     widow: bool = False
+    group: str = ""               # versions of one achievement share a group: at most one is shown
 
 
 @dataclass
@@ -113,25 +116,22 @@ def value_units(blocks, keywords, recency_rank):
 
 
 def _block_options(b, max_lines):
-    """{lines: (value, [units])}: the best subset of b's units (min..max of them) for each line total,
-    header included; plus {0: (0, [])} if the block is optional."""
-    best = {}                                    # (count, lines) -> (value, units)
-    best[(0, 0)] = (0.0, [])
-    for u in b.units:
-        for (c, l), (v, us) in sorted(best.items(), key=lambda kv: (-kv[0][0], -kv[0][1])):
-            if c + 1 > b.max_units or l + u.lines > max_lines:
-                continue
-            key, val = (c + 1, l + u.lines), v + u.value
-            if key not in best or best[key][0] < val:
-                best[key] = (val, us + [u])
+    """{lines: (value, [units])}: the best subset of b's units (min..max of them, at most one per
+    achievement group) for each line total, header included; plus {0: (0, [])} if optional."""
+    from itertools import combinations
     out = {} if b.mandatory else {0: (0.0, [])}
-    for (c, l), (v, us) in best.items():
-        if c < max(b.min_units, 1):
-            continue
-        total = l + b.header_lines
-        val = v + b.bonus
-        if total <= max_lines and (total not in out or out[total][0] < val):
-            out[total] = (val, us)
+    units = b.units
+    for k in range(max(b.min_units, 1), min(b.max_units, len(units)) + 1):
+        for combo in combinations(units, k):
+            groups = [u.group or u.bank_id for u in combo]
+            if len(set(groups)) < len(groups):
+                continue
+            total = sum(u.lines for u in combo) + b.header_lines
+            if total > max_lines:
+                continue
+            val = sum(u.value for u in combo) + b.bonus
+            if total not in out or out[total][0] < val:
+                out[total] = (val, list(combo))
     return out
 
 
@@ -191,11 +191,18 @@ def build_blocks(bank, scores, *, texts, measure, max_bullets, in_template):
     measure(markup, kind) -> (lines, last line fraction). in_template(item) -> bool."""
     blocks = []
 
+    from .contradict import achievement_groups
+    groups = {}
+    for sec in (bank.get("experience") or []) + (bank.get("projects") or []):
+        groups.update(achievement_groups(sec["bullets"]))
+    groups.update(achievement_groups(bank.get("achievements") or []))
+
     def unit(sec, b, kind):
         text = texts.get(b["id"], b["text"])
         lines, last = measure(text, kind)
-        return Unit(sec, b["id"], text, lines, float(scores.get(b["id"], 0.3)),
-                    widow=lines > 1 and last < WIDOW)
+        u = Unit(sec, b["id"], text, lines, float(scores.get(b["id"], 0.3)), widow=lines > 1 and last < WIDOW)
+        u.group = groups.get(b["id"], b["id"])
+        return u
 
     for e in role_order(bank, in_template):
         tpl = in_template(e)

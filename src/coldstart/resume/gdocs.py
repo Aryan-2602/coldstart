@@ -489,8 +489,41 @@ def stray_font_requests(doc, fonts):
     return reqs
 
 
-def clean_stray_fonts(g, doc_id, fonts):
-    reqs = stray_font_requests(g.get(doc_id), fonts)
+def _combo(style):
+    size = (style.get("fontSize") or {}).get("magnitude")
+    return (_family(style), float(size) if size is not None else None, bool(style.get("bold")),
+            bool(style.get("italic")))
+
+
+def template_combos(doc):
+    """Every (family, size, bold, italic) the template's runs use, whitespace runs included."""
+    return {_combo(r.style) for p in paragraphs(doc) for r in p.runs}
+
+
+def stray_whitespace_requests(doc, combos):
+    """A whitespace run (a paragraph's newline included: the PDF draws it as a space) whose
+    (family, size, bold, italic) the template never uses takes the style of its paragraph's nearest
+    visible run. The text's own size sets the line height, so nothing moves."""
+    reqs = []
+    for p in paragraphs(doc):
+        visible = [r for r in p.runs if r.text.strip()]
+        if not visible:
+            continue                                   # spacer paragraphs keep their own size
+        for i, r in enumerate(p.runs):
+            if r.text.strip() or _combo(r.style) in combos:
+                continue
+            src = next((x for x in reversed(p.runs[:i]) if x.text.strip()), visible[0])
+            st = {k: src.style[k] for k in ("bold", "italic", "fontSize", "weightedFontFamily") if k in src.style}
+            reqs.append({"updateTextStyle": {"range": _range(r.start, r.end), "textStyle": st,
+                                             "fields": "bold,italic,fontSize,weightedFontFamily"}})
+    return reqs
+
+
+def clean_stray_fonts(g, doc_id, fonts, combos=None):
+    doc = g.get(doc_id)
+    reqs = stray_font_requests(doc, fonts)
+    if combos:
+        reqs += stray_whitespace_requests(doc, combos)
     if reqs:
         g.batch_update(doc_id, reqs)
     return len(reqs)

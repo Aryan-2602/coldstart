@@ -47,9 +47,11 @@ def pdf_of(tmp_path, raw, name):
     for s in raw["skills"]:
         cats.setdefault(s["category"], []).append(s["name"])
     out += [esc(f"{c}: {', '.join(n)}") + " \\" for c, n in cats.items()]
-    src = tmp_path / (name + ".typ")
-    src.write_text("\n".join(out) + "\n")
-    p = tmp_path / name
+    src, p = tmp_path / (name + ".typ"), tmp_path / name
+    text = "\n".join(out) + "\n"
+    if p.exists() and src.exists() and src.read_text() == text:
+        return p                     # the same resume: keep the same bytes (Typst stamps the build time)
+    src.write_text(text)
     p.write_bytes(typst.compile(str(src)))
     return p
 

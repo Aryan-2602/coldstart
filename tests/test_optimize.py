@@ -303,3 +303,19 @@ def test_widow_rewrite_must_pass_the_critic_and_the_judge():
     writer.responses = [{"rewrites": [{"bank_id": "a4", "text": shorter}]}, judge_no]
     acc, log = T.widow_rewrites(writer, None, bk, [("a4", long, "bullet")], FakeMeasure())
     assert acc == {} and log == [("a4", "rejected by the judge")]
+
+
+def test_two_versions_of_one_achievement_never_share_the_page():
+    from coldstart.resume.contradict import achievement_groups
+    bk = bank2()
+    acme = bk["experience"][0]
+    v1 = "Built hybrid coach selection engine evaluating 15+ attributes, improving match accuracy by 25%"
+    v2 = "Designed a hybrid coach selection backend service scoring 15+ attributes to lift match accuracy by 25%"
+    acme["bullets"] += [b("a5", v1), b("a6", v2)]
+    g = achievement_groups(acme["bullets"])
+    assert g["a5"] == g["a6"] and g["a1"] != g["a5"]
+    scores = {**llm_sel()["scores"], "a5": 1.0, "a6": 1.0}
+    plan, _ = O.plan(B.eligible(bk), scores, texts={}, measure=FakeMeasure(), keywords=[], max_bullets=4,
+                     max_projects=3, skill_lines=2, line_range=(0, 40), in_template=lambda e: e["id"] != "dawn")
+    ids = [u.bank_id for u in plan.bullets["acme"]]
+    assert ("a5" in ids) != ("a6" in ids)

@@ -72,9 +72,9 @@ def metrics(text):
                 key = keyed(toks[max(0, i - 3):i]) | keyed(toks[i + 1:i + 3])
                 out.append((kind, value, frozenset(key)))
             else:
-                noun = _word(nxt)
-                if noun:
-                    out.append(("count", value, frozenset([noun])))
+                nouns = {w for w in (_word(x) for x in toks[i + 1:i + 3]) if w and w not in STOP and len(w) > 1}
+                if nouns:
+                    out.append(("count", value, frozenset(nouns)))
     return out
 
 
@@ -121,8 +121,8 @@ def contradictions(a, b, *, same_project=False):
                 continue
             what = " ".join(sorted(ka & kb))
             out.append(f"metric ({what}): {va}{'%' if kind == 'percent' else ''} vs {vb}{'%' if kind == 'percent' else ''}")
-    teams_a = [(v, next(iter(k))) for kind, v, k in ma if kind == "count" and next(iter(k)) in TEAM]
-    teams_b = [(v, next(iter(k))) for kind, v, k in mb if kind == "count" and next(iter(k)) in TEAM]
+    teams_a = [(v, sorted(k & TEAM)[0]) for kind, v, k in ma if kind == "count" and k & TEAM]
+    teams_b = [(v, sorted(k & TEAM)[0]) for kind, v, k in mb if kind == "count" and k & TEAM]
     for va, na in teams_a:
         for vb, nb in teams_b:
             if va == vb and na.rstrip("s") != nb.rstrip("s"):
@@ -135,3 +135,33 @@ def contradictions(a, b, *, same_project=False):
             if not (sa[slot] & sb[slot]):
                 out.append(f"stack ({slot}): {', '.join(sorted(sa[slot]))} vs {', '.join(sorted(sb[slot]))}")
     return list(dict.fromkeys(out))
+
+
+SAME_ACHIEVEMENT = 0.5
+
+
+def same_achievement(a, b):
+    """Two versions of one achievement (the bank keeps alternatives from several resumes): they share
+    a stated result (the same value for the same measured thing, or the same team) or most of their
+    content words."""
+    for kind, va, ka in metrics(a):
+        for kind2, vb, kb in metrics(b):
+            if kind == kind2 and va == vb and ka & kb:
+                return True
+    return overlap(a, b) >= SAME_ACHIEVEMENT
+
+
+def achievement_groups(bullets):
+    """{bullet id: group id}: union of same_achievement pairs."""
+    parent = {b["id"]: b["id"] for b in bullets}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for i, a in enumerate(bullets):
+        for b in bullets[i + 1:]:
+            if same_achievement(a["text"], b["text"]):
+                parent[find(a["id"])] = find(b["id"])
+    return {k: find(k) for k in parent}

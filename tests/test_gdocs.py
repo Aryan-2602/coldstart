@@ -554,3 +554,18 @@ def test_fidelity_fails_on_a_foreign_font_on_whitespace():
     assert F.compare(o, r) == ["font Calibri 8.0pt is not used in the original (on whitespace)"]
     r.all_fonts = set(tnr)
     assert F.compare(o, r) == [] and F.compare(o, r, strict=True) == []
+
+
+def test_whitespace_run_in_a_style_the_template_never_uses_takes_its_paragraphs_text_style():
+    g = FakeGoogle()
+    doc = copy.deepcopy(g.docs[TEMPLATE])
+    combos = G.template_combos(doc.to_json())
+    # the Easley case: a bullet's newline was Bold 4pt in the template; after an edit it's Regular 4pt
+    i = next(k for k, ch in enumerate(doc.chars) if ch["c"] == "\n" and ch.get("bullet"))
+    doc.chars[i]["style"] = st(fontSize={"magnitude": 4, "unit": "PT"})
+    reqs = G.stray_whitespace_requests(doc.to_json(), combos)
+    assert len(reqs) == 1 and reqs[0]["updateTextStyle"]["textStyle"]["fontSize"]["magnitude"] == 10
+    for r in reqs:
+        doc.apply(r)
+    assert G.stray_whitespace_requests(doc.to_json(), combos) == []
+    assert doc.chars[i]["style"]["fontSize"]["magnitude"] == 10

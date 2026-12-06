@@ -21,7 +21,8 @@ from . import fidelity as FID
 from . import layout as L
 from . import optimize as O
 from . import skills as SK
-from .gdocs import GDocsError, Guarded, ats_missing, clean_stray_fonts, doc_name, map_layout, pages, template_fonts
+from .gdocs import (GDocsError, Guarded, ats_missing, clean_stray_fonts, doc_name, map_layout, template_combos,
+                    template_fonts)
 from .structure import build_plan_requests
 
 MAX_ITER = 5
@@ -119,6 +120,7 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
     g = Guarded(client, rc["template_doc_id"])
     template = g.get(g.template_id)                    # read-only
     fonts = template_fonts(template)
+    combos = template_combos(template)
     geometry = geometry or L.calibrate(template, base_pdf)
     tpl_layout = map_layout(template, full_bank, main_source)
     if tpl_layout.problems:
@@ -186,7 +188,7 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
             reqs = build_plan_requests(layout, full_bank, selection)
             if reqs:
                 g.batch_update(doc_id, reqs)
-            cleaned = clean_stray_fonts(g, doc_id, fonts)
+            cleaned = clean_stray_fonts(g, doc_id, fonts, combos)
             pdf = g.export_pdf(doc_id)
             n_pages, bottom = export_check(pdf)
             iterations.append({"lines": plan.lines, "range": list(rng), "pages": n_pages,
