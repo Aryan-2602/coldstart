@@ -267,7 +267,13 @@ class MailboxSync:
                     if S.can_transition(lead["state"], S.BOUNCED):
                         self._move(lead, S.BOUNCED, at, f"bounce detected for {addr}")
                     else:
-                        self.log(f"         state {lead['state']} kept (bounced not allowed from it)")
+                        # a warm conversation can't be "bounced", but its contact is now unreachable:
+                        # hand it back to Aryan to find another way in
+                        if lead["state"] != S.YOUR_MOVE and S.can_transition(lead["state"], S.YOUR_MOVE):
+                            self._move(lead, S.YOUR_MOVE, at, f"contact {addr} bounced; find another contact")
+                        self.conn.execute("UPDATE leads SET next_action_at=? WHERE id=?",
+                                          (self.today.isoformat(), lead["id"]))
+                        self.log(f"         {lead['company']}: contact bounced; next action {self.today.isoformat()}")
                     self._event(lead["id"], "bounce", at, msg_id, address=addr,
                                 subject=headers(msg).get("subject"), mailbox=self.mailbox)
                     msg_id = None

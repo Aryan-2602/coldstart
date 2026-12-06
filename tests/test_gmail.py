@@ -128,6 +128,16 @@ def test_dsn_bounce_marks_lead_and_suppresses_once(conn, tmp_path):
     assert (tmp_path / "bounced.txt").read_text().split() == ["one@coldco.dev"]
 
 
+def test_bounce_on_warm_lead_hands_it_back(conn, tmp_path):
+    lid = add_lead(conn, "WarmCo", "one@coldco.dev", "awaiting_reply", origin="warm",
+                   last_activity="2026-11-19")
+    run(conn, FakeGmail("bounces"), tmp_path)
+    l = lead(conn, lid)
+    assert (l["state"], l["next_action_at"]) == ("your_move", "2026-12-05")
+    assert len(events(conn, lid, "bounce")) == 1
+    assert (tmp_path / "bounced.txt").read_text().split() == ["one@coldco.dev"]
+
+
 def test_failed_recipient_fallbacks():
     msgs = json.loads((FIX / "bounces.json").read_text())["messages"]
     assert failed_recipients(msgs["dsn1"]) == ["one@coldco.dev"]    # X-Failed-Recipients
