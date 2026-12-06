@@ -14,7 +14,7 @@
   coldstart report
   coldstart schedule install|uninstall
   coldstart queue add --csv FILE
-  coldstart compose <lead_id|--all-verified> [--dry-run]
+  coldstart compose <lead_id|--all-verified> [--redo] [--dry-run]
   coldstart outbox [--status S] | outbox show <draft_id>
   coldstart send-new [--dry-run] [--limit N] [--now ISO]
   coldstart run [--dry-run] [--limit N] [--now ISO]
@@ -330,7 +330,7 @@ def cmd_compose(a, conn):
         print(f"error: {e}", file=sys.stderr)
         return 2
     if a.all_verified:
-        leads = write.leads_to_write(conn)
+        leads = write.leads_to_write(conn, redo=a.redo)
     elif a.lead_id is not None:
         row = write.lead_row(conn, a.lead_id)
         if row is None or row["origin"] != "cold" or row["state"] != "verified":
@@ -346,6 +346,10 @@ def cmd_compose(a, conn):
     for lead in leads:
         print(f"== lead #{lead['id']} {lead['company']} <{lead['email']}> ({lead['recipient_kind']})"
               + ("  [dry run: drafts not stored]" if a.dry_run else ""))
+        if a.redo and not a.dry_run:
+            n = write.supersede(conn, lead["id"])
+            if n:
+                print(f"  superseded {n} earlier approved draft(s)")
         try:
             result = write.write_lead(conn, cfg, lead, model, store=not a.dry_run)
         except write.ComposeAborted as e:
@@ -501,12 +505,14 @@ def build_parser():
     co.add_argument("lead_id", nargs="?", type=int)
     co.add_argument("--all-verified", action="store_true")
     co.add_argument("--dry-run", action="store_true", help="write and critique, but don't store drafts")
+    co.add_argument("--redo", action="store_true",
+                    help="rewrite leads that already have an approved draft; the old one becomes superseded")
     co.set_defaults(fn=cmd_compose)
 
     ob = sub.add_parser("outbox", help="list drafts, or `outbox show <id>`")
     ob.add_argument("action", nargs="?", choices=["list", "show"], default="list")
     ob.add_argument("draft_id", nargs="?", type=int)
-    ob.add_argument("--status", choices=["pending", "approved", "rejected", "sent", "error"])
+    ob.add_argument("--status", choices=["pending", "approved", "rejected", "sent", "error", "superseded"])
     ob.set_defaults(fn=cmd_outbox)
 
     rp = sub.add_parser("report", help="show what the last run did")

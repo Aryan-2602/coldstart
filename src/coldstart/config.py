@@ -25,10 +25,12 @@ DEFAULTS = {
         "opener": "", "code_line_default": "", "code_line_nlp": "", "code_line_general": "",
         "ask": "", "ask_vc": "", "ask_nontech_recruiter": "", "closing": "",
         "subject_rule": "short and specific to the company or role, no clickbait",
+        # which cited project picks which link line (matched against the start of the fact text)
+        "link_projects": {"nlp": ["Clausewise"], "default": ["Inferno"]},
     },
     "llm": {"provider": "gemini", "model_env": "GEMINI_MODEL", "key_env": "GEMINI_API_KEY",
             "temperature": 0.4, "max_rewrites": 2},
-    "style": {"banned_chars": ["—", "!"], "max_numbers": 1,
+    "style": {"banned_chars": ["—", "!"], "max_numbers": 1, "subject_max_words": 9,
               "banned_phrases": ["I hope this finds you well", "I came across", "thrilled", "passionate",
                                  "delve", "leverage", "excited to", "resonates"]},
 }

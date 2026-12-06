@@ -1,4 +1,4 @@
--- Coldstart leads store: the full current schema (user_version 4), used for fresh DBs.
+-- Coldstart leads store: the full current schema (user_version 5), used for fresh DBs.
 -- Existing DBs are upgraded by the versioned migrations in db.py. Keep both in sync.
 -- Apply with foreign_keys ON (db.connect does this).
 PRAGMA foreign_keys = ON;
@@ -60,8 +60,10 @@ CREATE TABLE IF NOT EXISTS drafts (
     lint_json       TEXT,
     grounding_json  TEXT,
     judge_json      TEXT,
-    status          TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'sent', 'error')),
+    status          TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'sent', 'error',
+                                                    'superseded')),
                     -- error: a non-retryable API failure, not a verdict on the content
+                    -- superseded: an approved draft replaced by `compose --redo`
     created_at      TEXT NOT NULL,
     sent_message_id TEXT
 );

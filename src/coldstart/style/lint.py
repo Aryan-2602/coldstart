@@ -54,3 +54,57 @@ def lint(text, cfg, *, min_words=None, max_words=None, number_exempt=()):
     if cap is not None and len(nums) > cap:
         out.append(Violation("too_many_numbers", f"{len(nums)} > {cap}: {', '.join(nums)}"))
     return out
+
+
+# ---- subjects -------------------------------------------------------------
+
+# Words that name a role or the work; a subject without the company name must use one of these
+# that also appears in the recipient's title or the company context.
+ROLE_TERMS = {"engineer", "engineers", "engineering", "scientist", "scientists", "researcher", "research",
+              "ml", "ai", "data", "nlp", "llm", "llms", "inference", "evaluation", "evaluations", "evals",
+              "agents", "agent", "infrastructure", "platform", "applied", "deployed", "recommendation"}
+# Subjects that describe the sender or a vague "role" instead of this company: only acceptable
+# when they also name the company.
+GENERIC_SUBJECT_RE = re.compile(
+    r"\b(student|seeking|exploring|looking for|opportunit\w*|roles?|positions?|jobs?|openings?)\b", re.I)
+WORD_RE = re.compile(r"[a-z0-9]+", re.I)
+
+
+def company_names(company):
+    """'Snorkel AI' -> {'snorkel ai', 'snorkel'}: the full name or its first word (3+ letters)."""
+    company = (company or "").strip().lower()
+    first = company.split()[0] if company else ""
+    return {n for n in (company, first) if len(n) >= 3}
+
+
+def lint_subject(subject, cfg, *, company, title="", context=""):
+    """Subject rules: <= subject_max_words words; banned characters and phrases; names the company,
+    or else uses a role word found in the title/context and isn't generic ("AI engineering role",
+    "MS Data Science student ..." without the company name)."""
+    style = cfg.get("style", {})
+    out = []
+    s = (subject or "").strip()
+    if not s:
+        return [Violation("empty_subject", "subject is empty")]
+    n = word_count(s)
+    cap = style.get("subject_max_words", 9)
+    if n > cap:
+        out.append(Violation("subject_too_long", f"{n} words > {cap}"))
+    for ch in style.get("banned_chars", []):
+        if ch in s:
+            out.append(Violation("banned_char_in_subject", repr(ch)))
+    for phrase in style.get("banned_phrases", []):
+        if phrase.lower() in s.lower():
+            out.append(Violation("banned_phrase_in_subject", phrase))
+    low = s.lower()
+    if any(re.search(rf"\b{re.escape(name)}\b", low) for name in company_names(company)):
+        return out
+    m = GENERIC_SUBJECT_RE.search(s)
+    if m:
+        out.append(Violation("generic_subject", f"{m.group(0)!r} without the company name ({company})"))
+        return out
+    available = ROLE_TERMS & {w.lower() for w in WORD_RE.findall(f"{title} {context}")}
+    if not available & {w.lower() for w in WORD_RE.findall(s)}:
+        out.append(Violation("subject_not_specific",
+                             f"names neither {company} nor a role word from the title or context"))
+    return out

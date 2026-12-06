@@ -45,7 +45,7 @@ coldstart followups --dry-run      # sync, then print every follow-up it would s
 coldstart followups                # one real run (what the schedule runs)
 coldstart report                   # what the last run did
 coldstart queue add --csv leads.csv           # Apollo export -> verified cold leads (or refusals)
-coldstart compose --all-verified               # write + critique first emails into the outbox
+coldstart compose --all-verified               # write + critique first emails into the outbox (--redo to rewrite)
 coldstart outbox --status approved             # list drafts; `outbox show <id>` for every check
 coldstart send-new --dry-run                   # print what would go out
 coldstart run                                  # sync -> follow-ups -> new emails (what the schedule runs)
@@ -95,7 +95,7 @@ Hi Jo,                                          <- code: first name, or "Hi Acme
 I'm finishing my MS in Data Science at USC.     <- code: opener
   + 1-3 sentences tying a fact to the company   <- LLM: the "middle", the only free text
 
-Code's here if useful: github.com/...           <- code: link picked by recipient kind + company tags
+Code's here if useful: github.com/...           <- code: link picked from the cited project, kind and tags
 
 Would you be open to a quick 15-minute chat?... <- code: ask for engineer/recruiter, VC, or non-tech recruiter
 
@@ -108,17 +108,25 @@ Resume attached. Thanks, Aryan                  <- code: closing
 2. **Write.** The model gets the company's own text (`company_context`), the recipient's title, and Aryan's
    facts numbered F1..Fn. It returns JSON: a subject, the middle, and **citations** for every claim:
    `{text, fact_id}` for each statement about Aryan, `{text, source_quote}` for each statement about the company.
+   The middle has a fixed shape: one sentence about the company, then a separate sentence about Aryan. The
+   model never picks the link: code does, from the cited project (Clausewise or NLP context → NLP repo,
+   Inferno → inference repo, anything else or a VC → portfolio).
 3. **Critique.** Three layers, all violations collected:
    - *Rules* (`style/lint.py`): body 50–90 words, middle ≤ 40, no em dash or "!", no banned phrases, at most one
-     number in the text the model wrote (the fixed lines' "15-minute" and "Jan 10" are exempt).
+     number in the text the model wrote (the fixed lines' "15-minute" and "Jan 10" are exempt); a subject of
+     at most 9 words that names the company or a role, never "AI engineering role".
    - *Grounding* (deterministic, no model): cited facts exist; each claim really appears in the middle; every
      number in the middle appears in a cited fact (cite "2x memory" from F2, and "3x" fails); every company quote
      is verbatim in `company_context`; no uncited first-person or experiential line. A sentence like *"The hard
      part was always getting the agent to show its evidence."* sounds human and is exactly what gets rejected:
-     it claims an experience that isn't in the facts.
+     it claims an experience that isn't in the facts. So is an **invented reason**: *"Since Distyl delivers
+     production AI systems, I built Inferno"* joins two true facts with a false "since". Aryan didn't build
+     Inferno because of Distyl, so a company fact and an Aryan fact may not share a sentence or be linked by
+     "since / because / so / aligns with / as <Company>".
    - *Judge* (a second, separate model call): honesty, specificity, tone scored 1–5 with reasons, plus a list of
      unsupported statements. It passes only at honesty 5, specificity ≥ 4, tone ≥ 4 and nothing flagged. If the
-     judge call fails, the email fails.
+     judge call fails, the email fails. The rubric depends on the recipient: for a VC or talent network,
+     specificity means "is it clear why a portfolio company would want him", not "does he match the fund".
 4. **Rewrite.** Only content failures (rules, grounding, judge scores) are rewritten. An API error that a
    rewrite can't fix (model not found, bad or unauthorized key, invalid request) stops the whole compose
    run at once, is stored as an `error` draft rather than `rejected`, and names the variable to fix

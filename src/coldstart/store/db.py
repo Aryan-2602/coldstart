@@ -31,25 +31,37 @@ def _v3_writer(conn):
     # the drafts table and its index come from schema.sql, which init_db re-applies afterwards
 
 
-def _v4_draft_error_status(conn):
-    """drafts.status gains 'error'. SQLite can't alter a CHECK constraint, so rebuild the table."""
-    conn.execute("""CREATE TABLE drafts_v4 (
+def _rebuild_drafts(conn, statuses):
+    """Recreate drafts with a new status CHECK (SQLite can't alter one), keeping every row."""
+    allowed = ", ".join(f"'{x}'" for x in statuses)
+    conn.execute("DROP TABLE IF EXISTS drafts_new")
+    conn.execute(f"""CREATE TABLE drafts_new (
         id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id), attempt INTEGER NOT NULL,
         subject TEXT, body TEXT, middle TEXT, link_choice TEXT, claims_json TEXT, lint_json TEXT,
         grounding_json TEXT, judge_json TEXT,
-        status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'sent', 'error')),
+        status TEXT NOT NULL CHECK (status IN ({allowed})),
         created_at TEXT NOT NULL, sent_message_id TEXT)""")
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='drafts'").fetchone():
-        conn.execute("INSERT INTO drafts_v4 SELECT id, lead_id, attempt, subject, body, middle, link_choice, "
+        conn.execute("INSERT INTO drafts_new SELECT id, lead_id, attempt, subject, body, middle, link_choice, "
                      "claims_json, lint_json, grounding_json, judge_json, status, created_at, sent_message_id "
                      "FROM drafts")
         conn.execute("DROP TABLE drafts")
-    conn.execute("ALTER TABLE drafts_v4 RENAME TO drafts")
+    conn.execute("ALTER TABLE drafts_new RENAME TO drafts")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_drafts_lead ON drafts(lead_id, status)")
 
 
+def _v4_draft_error_status(conn):
+    """drafts.status gains 'error' (a non-retryable API failure)."""
+    _rebuild_drafts(conn, ("pending", "approved", "rejected", "sent", "error"))
+
+
+def _v5_draft_superseded_status(conn):
+    """drafts.status gains 'superseded' (an approved draft replaced by `compose --redo`)."""
+    _rebuild_drafts(conn, ("pending", "approved", "rejected", "sent", "error", "superseded"))
+
+
 # version -> migration that brings the DB from version-1 to version
-MIGRATIONS = {2: _v2_gmail, 3: _v3_writer, 4: _v4_draft_error_status}
+MIGRATIONS = {2: _v2_gmail, 3: _v3_writer, 4: _v4_draft_error_status, 5: _v5_draft_superseded_status}
 LATEST = max(MIGRATIONS)
 
 

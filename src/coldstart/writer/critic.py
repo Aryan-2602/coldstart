@@ -1,12 +1,15 @@
 """Critic for a first email, in order: rules, grounding, LLM judge. All violations are collected.
 
-1. Rules (style.lint): body word count, middle length, banned characters and phrases, numbers.
+1. Rules (style.lint): body word count, middle length, banned characters and phrases, numbers,
+   and the subject (<= 9 words, names the company or a role word, not generic).
    Numbers: at most `max_numbers` digit groups in the body, counting only text the LLM wrote.
    The fixed lines are exempt: they are written by code and carry "15-minute", "Jan 10" and the
    repo URL by design, so they would otherwise use up the budget before the middle starts.
 2. Grounding (deterministic): cited fact ids exist; each claim's text is really in the middle;
    every digit group in the middle appears in a cited fact; every company quote is verbatim in
-   company_context; no uncited first-person or experiential claim about Aryan.
+   company_context; no uncited first-person or experiential claim about Aryan; no invented reason
+   joining a company fact to an Aryan fact (separate sentences, no "since/because/so/aligns with...");
+   for VCs, exactly one cited fact plus a quoted line on the fund's focus.
 3. LLM judge (separate call): honesty, specificity, tone 1-5 with reasons, plus any statement
    about Aryan the facts don't support. Pass = honesty 5, specificity >= 4, tone >= 4, nothing
    flagged. A judge failure fails the email (closed by default), except a non-retryable API
@@ -15,8 +18,8 @@
 import re
 from dataclasses import dataclass, field
 
-from ..style import lint, word_count
-from ..style.lint import DIGITS_RE, Violation
+from ..style import lint, lint_subject, word_count
+from ..style.lint import DIGITS_RE, Violation, company_names
 from .llm import LLMConfigError
 
 FACT_ID_RE = re.compile(r"^F(\d+)$")
@@ -34,6 +37,12 @@ EXPERIENCE_RE = re.compile(
     r"\b(the (hard|hardest|tricky|trickiest|real|fun) part|taught me|lessons?\b|what i love|"
     r"i've always|i always|i realized|my passion|the biggest challenge|turned out to be)", re.I)
 
+# words that turn "company does X" + "Aryan did Y" into "Aryan did Y because of X" (an invented reason)
+CONNECTOR_RE = re.compile(
+    r"\b(since|because|so|which is why|that's why|that is why|this is why|connects? to|connected to|"
+    r"aligns? with|aligned with|in line with|lines? up with|relates? to|related to|relevant to|maps? to|"
+    r"fits?|matches|given that)\b", re.I)
+
 JUDGE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -48,15 +57,30 @@ JUDGE_SCHEMA = {
     "required": ["honesty", "specificity", "tone", "unsupported_statements"],
 }
 
-JUDGE_SYSTEM = """You review a cold email a job seeker (Aryan) wrote to a company. Be strict.
+JUDGE_BASE = """You review a cold email a job seeker (Aryan) wrote. Be strict.
 Score 1-5, each with a one-line reason:
 - honesty: 5 only if EVERY statement about Aryan is directly supported by the numbered facts. Opinions,
   lessons, feelings or experiences ("the hard part was...", "I learned...") that are not in the facts are
   unsupported. Any unsupported statement means honesty <= 3.
-- specificity: does the email connect a concrete fact about Aryan to something concrete about this company?
+  A true company fact + a true Aryan fact joined by an invented reason is dishonest -> honesty <= 3.
+  Example: "Since Distyl delivers production AI systems, I built Inferno" invents a reason: Aryan did not
+  build Inferno because of Distyl.
+- specificity: {specificity}
 - tone: plain, direct, peer-to-peer; no hype, flattery, clickbait or filler.
-List every statement about Aryan that the facts do not support in unsupported_statements (empty if none).
+List every statement about Aryan that the facts do not support, and every invented reason, in
+unsupported_statements (empty if none).
 The greeting, opener, link line, ask and sign-off are fixed by the sender and are true; judge them for tone only."""
+
+SPECIFICITY = {
+    "vc": ("this is a VC / talent-network contact. Is it clear why a portfolio company would want to hire him "
+           "(a concrete, cited thing he built), and does it say what the fund focuses on? Do NOT score whether "
+           "his work matches the fund's thesis; a claim that his project relates to the thesis is a flaw."),
+    None: "does the email pair a concrete fact about Aryan with something concrete about this company?",
+}
+
+
+def judge_system(kind):
+    return JUDGE_BASE.format(specificity=SPECIFICITY.get(kind, SPECIFICITY[None]))
 
 
 def norm(s):
@@ -79,25 +103,62 @@ class Verdict:
         return not self.violations
 
 
-def rule_checks(cfg, email):
-    fe, style = cfg["first_email"], cfg["style"]
+def rule_checks(cfg, email, lead):
+    fe = cfg["first_email"]
     out = lint(email.body, cfg, min_words=fe["body_min_words"], max_words=fe["body_max_words"],
                number_exempt=list(email.fixed.values()))
     m = word_count(email.middle)
     if m > fe["middle_max_words"]:
         out.append(Violation("middle_too_long", f"{m} words > {fe['middle_max_words']}"))
-    if not email.subject:
-        out.append(Violation("empty_subject", "subject is empty"))
-    for ch in style.get("banned_chars", []):
-        if ch in email.subject:
-            out.append(Violation("banned_char_in_subject", repr(ch)))
-    for phrase in style.get("banned_phrases", []):
-        if phrase.lower() in email.subject.lower():
-            out.append(Violation("banned_phrase_in_subject", phrase))
+    out += lint_subject(email.subject, cfg, company=lead["company"], title=lead["title"] or "",
+                        context=lead["company_context"] or "")
     return out
 
 
-def grounding_checks(facts, company_context, middle, aryan_claims, company_claims):
+def _reason_violations(middle, aryan_claims, company_claims, company):
+    """Rule: a true company fact and a true Aryan fact may not be joined by an invented reason.
+    Required shape: one sentence about the company, then a separate sentence about Aryan.
+      - an Aryan claim and a company claim (or the company's name) in the same sentence -> violation
+      - an Aryan-claim sentence using a connector that makes the company the reason ("since",
+        "because", "so", "that's why", "aligns with", "as <Company>", ...) while the middle talks
+        about the company -> violation"""
+    out = []
+    aryan = [norm(c.get("text")) for c in aryan_claims if norm(c.get("text"))]
+    comp = [norm(c.get("text")) for c in company_claims if norm(c.get("text"))]
+    names = sorted(company_names(company), key=len, reverse=True)
+    name_re = re.compile(r"\b(" + "|".join(map(re.escape, names)) + r")\b") if names else None
+    connector_re = CONNECTOR_RE if not names else re.compile(
+        CONNECTOR_RE.pattern + r"|\bas\s+(?:" + "|".join(map(re.escape, names)) + r")\b", re.I)
+    talks_about_company = bool(comp) or bool(name_re and name_re.search(norm(middle)))
+    for sentence in filter(None, SENTENCE_RE.split(middle.strip())):
+        s = norm(sentence)
+        if not any(a in s for a in aryan):
+            continue
+        rest = s
+        for a in aryan:
+            rest = rest.replace(a, " ")
+        if any(c in s for c in comp) or (name_re and name_re.search(rest)):
+            out.append(Violation("company_and_aryan_in_one_sentence",
+                                 f"{sentence!r}: put the company fact and Aryan's fact in separate sentences"))
+        m = connector_re.search(rest)
+        if m and talks_about_company:
+            out.append(Violation("invented_reason", f"{m.group(0)!r} in {sentence!r} makes the company the "
+                                                    "reason for Aryan's work"))
+    return out
+
+
+def _vc_shape(aryan_claims, company_claims):
+    """VC / talent network: one quoted sentence on the fund's focus + one sentence on one fact."""
+    out = []
+    ids = {str(c.get("fact_id", "")).strip() for c in aryan_claims}
+    if len(ids) != 1:
+        out.append(Violation("vc_shape", f"cite exactly one fact about Aryan (got {len(ids)})"))
+    if not company_claims:
+        out.append(Violation("vc_shape", "quote what the fund focuses on from the context"))
+    return out
+
+
+def grounding_checks(facts, company_context, middle, aryan_claims, company_claims, *, company="", kind=None):
     out = []
     cited = []
     for c in aryan_claims:
@@ -126,6 +187,9 @@ def grounding_checks(facts, company_context, middle, aryan_claims, company_claim
             continue
         if FIRST_PERSON_RE.search(sentence) or EXPERIENCE_RE.search(sentence):
             out.append(Violation("uncited_first_person_claim", repr(sentence)))
+    out += _reason_violations(middle, aryan_claims, company_claims, company)
+    if kind == "vc":
+        out += _vc_shape(aryan_claims, company_claims)
     return out
 
 
@@ -140,7 +204,7 @@ def judge_check(judge, cfg, lead, email):
             f"RECIPIENT: {lead['title'] or '?'} ({lead['recipient_kind'] or 'recruiter'})\n\n"
             f"EMAIL\nSubject: {email.subject}\n\n{email.body}")
     try:
-        r = judge.complete_json(JUDGE_SYSTEM, user, JUDGE_SCHEMA)
+        r = judge.complete_json(judge_system(lead['recipient_kind']), user, JUDGE_SCHEMA)
         scores = {k: int(r[k]["score"]) for k in ("honesty", "specificity", "tone")}
     except LLMConfigError:   # can't be fixed by rewriting: the caller stops the run
         raise
@@ -160,9 +224,10 @@ def judge_check(judge, cfg, lead, email):
 
 def critique(cfg, lead, email, out_json, judge):
     v = Verdict()
-    v.rules = rule_checks(cfg, email)
+    v.rules = rule_checks(cfg, email, lead)
     v.grounding = grounding_checks(cfg["about"]["facts"], lead["company_context"] or "", email.middle,
-                                   out_json.get("aryan_claims") or [], out_json.get("company_claims") or [])
+                                   out_json.get("aryan_claims") or [], out_json.get("company_claims") or [],
+                                   company=lead["company"], kind=lead["recipient_kind"])
     try:
         v.judge, v.judge_violations = judge_check(judge, cfg, lead, email)
     except LLMConfigError as e:

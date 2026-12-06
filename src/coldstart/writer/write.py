@@ -18,7 +18,6 @@ WRITER_SCHEMA = {
     "properties": {
         "subject": {"type": "string"},
         "middle": {"type": "string"},
-        "link_choice": {"type": "string", "enum": ["default", "nlp", "general"]},
         "aryan_claims": {"type": "array", "items": {
             "type": "object", "properties": {"text": {"type": "string"}, "fact_id": {"type": "string"}},
             "required": ["text", "fact_id"]}},
@@ -26,15 +25,22 @@ WRITER_SCHEMA = {
             "type": "object", "properties": {"text": {"type": "string"}, "source_quote": {"type": "string"}},
             "required": ["text", "source_quote"]}},
     },
-    "required": ["subject", "middle", "link_choice", "aryan_claims", "company_claims"],
+    "required": ["subject", "middle", "aryan_claims", "company_claims"],
 }
 
 WRITER_SYSTEM = """You write ONLY the subject line and the middle of a short cold email from Aryan, a job seeker,
 to someone at a company. Code writes everything else (greeting, the opener sentence before your middle,
-a link line, the ask, and the sign-off), so do not write any of those.
+the link line, the ask, and the sign-off), so do not write any of those.
 
-The middle is a hook plus 1-2 connecting sentences that tie ONE or TWO of Aryan's facts to what this company
-builds or is hiring for. It continues directly after the opener sentence.
+The middle continues directly after the opener sentence. Its shape is fixed:
+  1. one sentence about the company, restating something from COMPANY CONTEXT;
+  2. one separate sentence about Aryan, restating ONE numbered fact.
+Never join them with a reason. Aryan did not build anything because of this company, so words like
+"since", "because", "so", "which is why", "that's why", "connects to", "aligns with", "fits",
+"as <Company> ..." between the two facts invent a reason and are dishonest.
+  GOOD: "Distyl delivers production AI systems in weeks or months. I built Inferno, an LLM inference engine
+         with continuous batching and speculative decoding."
+  BAD:  "Since Distyl delivers production AI systems, I built Inferno, an LLM inference engine."
 
 Hard rules:
 - Every statement about Aryan must restate one numbered fact as written. Cite it in aryan_claims with the
@@ -45,9 +51,14 @@ Hard rules:
   text you used and a verbatim source_quote copied from the context.
 - If unsure, leave it out. Shorter and true beats longer and vague.
 - Style: no em dashes, no exclamation marks, none of the banned phrases. At most one number in the middle,
-  and only a number that appears in a fact you cite.
-- link_choice: "nlp" for NLP, fine-tuning, legal or document AI; "general" for non-technical recipients or
-  broad fits; otherwise "default"."""
+  and only a number that appears in a fact you cite. Model names like "INT8" or "Qwen2.5" count as numbers.
+- Subject: at most 9 words, names the company (or a role from the recipient's title or the context), never
+  generic like "AI engineering role" or "MS Data Science student ...".
+  Example: "USC MS Data Science, ML engineer, interested in <Company>"."""
+
+VC_INSTRUCTIONS = """THIS RECIPIENT IS A VC / TALENT NETWORK. Sentence 1: what the fund focuses on, quoted from the
+context. Sentence 2: what Aryan builds, from exactly ONE cited fact. Do not claim or imply that his project
+relates to the fund's thesis; the point is that a portfolio company might want to hire him."""
 
 
 @dataclass
@@ -95,6 +106,8 @@ def writer_prompt(cfg, lead, feedback=None):
             f"SUBJECT: {fe['subject_rule']}.\n"
             f"BANNED PHRASES: {', '.join(style['banned_phrases'])}\n"
             f"BANNED CHARACTERS: {' '.join(style['banned_chars'])}")
+    if lead["recipient_kind"] == "vc":
+        user += "\n\n" + VC_INSTRUCTIONS
     if feedback:
         prev, problems = feedback
         user += ("\n\nYOUR PREVIOUS ATTEMPT FAILED REVIEW. Previous output:\n" + json.dumps(prev, ensure_ascii=False)
@@ -149,7 +162,7 @@ def write_lead(conn, cfg, lead, writer, judge=None, *, store=True):
             a = Attempt(n, "rejected", verdict=critic.Verdict(
                 rules=[Violation("writer_failed", f"{type(e).__name__}: {e}")]))
         else:
-            email = assemble(cfg, lead, out["subject"], out["middle"], out.get("link_choice"))
+            email = assemble(cfg, lead, out["subject"], out["middle"], out.get("aryan_claims") or [])
             try:
                 verdict = critic.critique(cfg, lead, email, out, judge)
                 status = "approved" if verdict.passed else "rejected"
@@ -177,9 +190,17 @@ def lead_row(conn, lead_id):
     return conn.execute(LEAD_SQL + " WHERE l.id = ?", (lead_id,)).fetchone()
 
 
-def leads_to_write(conn):
-    """Cold, verified leads with no approved/pending/sent draft yet."""
+def leads_to_write(conn, redo=False):
+    """Cold, verified leads with no approved/pending/sent draft yet (redo: any without a sent draft)."""
+    blocking = "('sent')" if redo else "('approved','pending','sent')"
     return conn.execute(
-        LEAD_SQL + """ WHERE l.origin='cold' AND l.state='verified' AND NOT EXISTS (
-            SELECT 1 FROM drafts d WHERE d.lead_id = l.id AND d.status IN ('approved','pending','sent'))
+        LEAD_SQL + f""" WHERE l.origin='cold' AND l.state='verified' AND NOT EXISTS (
+            SELECT 1 FROM drafts d WHERE d.lead_id = l.id AND d.status IN {blocking})
             ORDER BY l.id""").fetchall()
+
+
+def supersede(conn, lead_id):
+    """Retire a lead's approved/pending drafts so a fresh write replaces them. Returns how many."""
+    with conn:
+        return conn.execute("UPDATE drafts SET status='superseded' WHERE lead_id=? AND status IN "
+                            "('approved','pending')", (lead_id,)).rowcount

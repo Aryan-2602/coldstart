@@ -4,7 +4,7 @@
 
     <opener> <middle>
 
-    <code line>                           (by recipient kind + company tags, else the writer's pick)
+    <code line>                           (by recipient kind, cited project and company tags)
 
     <ask>                                 (by recipient kind)
 
@@ -47,14 +47,37 @@ def greeting(lead):
     return f"Hi {first},"
 
 
-def link_choice(lead, writer_choice=None):
-    """Code decides when it can: non-technical recipients get the portfolio, NLP-flavoured
-    companies get the NLP project. Otherwise the writer's pick stands (default if invalid)."""
-    if lead["recipient_kind"] == "nontech_recruiter":
+def cited_facts(cfg, aryan_claims):
+    """Texts of the facts the middle cites (unknown ids ignored; grounding reports those)."""
+    facts, out = cfg["about"]["facts"], []
+    for c in aryan_claims or []:
+        m = re.match(r"^F(\d+)$", str(c.get("fact_id", "")).strip())
+        if m and 1 <= int(m.group(1)) <= len(facts):
+            out.append(facts[int(m.group(1)) - 1])
+    return out
+
+
+def link_choice(cfg, lead, aryan_claims=()):
+    """The link line is decided by code, never by the writer, first match wins:
+      1. recipient is a VC or non-technical recruiter          -> general (portfolio)
+      2. a cited fact is the NLP project (Clausewise), or the
+         company context / recipient title mentions NLP, fine-tuning, legal or document AI -> nlp
+      3. a cited fact is the inference project (Inferno)       -> default
+      4. otherwise (cited fact is neither project, or none)    -> general
+    Projects are matched by name (first_email.link_projects), not by fact number, so reordering
+    the facts list can't silently change the link."""
+    if lead["recipient_kind"] in ("vc", "nontech_recruiter"):
         return "general"
-    if NLP_TAGS.search(lead["company_context"] or ""):
+    projects = cfg["first_email"].get("link_projects") or {"nlp": ["Clausewise"], "default": ["Inferno"]}
+    cited = cited_facts(cfg, aryan_claims)
+
+    def cites(choice):
+        return any(f.lower().startswith(p.lower()) for f in cited for p in projects.get(choice, []))
+    if cites("nlp") or NLP_TAGS.search(f"{lead['company_context'] or ''} {lead['title'] or ''}"):
         return "nlp"
-    return writer_choice if writer_choice in LINKS else "default"
+    if cites("default"):
+        return "default"
+    return "general"
 
 
 def fixed_lines(cfg, lead, choice):
@@ -64,8 +87,8 @@ def fixed_lines(cfg, lead, choice):
             "ask": fe[ASK_BY_KIND[kind]], "closing": fe["closing"]}
 
 
-def assemble(cfg, lead, subject, middle, writer_choice=None):
-    choice = link_choice(lead, writer_choice)
+def assemble(cfg, lead, subject, middle, aryan_claims=()):
+    choice = link_choice(cfg, lead, aryan_claims)
     f = fixed_lines(cfg, lead, choice)
     middle = " ".join(middle.split())
     body = (f"{f['greeting']}\n\n{f['opener']} {middle}\n\n{f['code_line']}\n\n{f['ask']}\n\n{f['closing']}")

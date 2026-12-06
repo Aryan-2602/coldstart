@@ -33,13 +33,13 @@ CODE_GEN = "Portfolio's here if useful: aryanmaheshwari.is-a.dev"
 OPENER = "I'm finishing my MS in Data Science at USC."
 CLOSING = "Resume attached.\n\nThanks,\nAryan"
 
-GOOD = {"subject": "Inference engineer for Acme",
-        "middle": "I built Inferno with KV-cache quantization (2x memory), which fits how Acme builds fast "
-                  "inference for coding agents.",
-        "link_choice": "default",
+GOOD = {"subject": "USC MS Data Science, ML engineer, interested in Acme",
+        "middle": "Acme builds fast inference for coding agents. I built Inferno with KV-cache quantization "
+                  "(2x memory).",
         "aryan_claims": [{"text": "I built Inferno with KV-cache quantization (2x memory)", "fact_id": "F2"}],
         "company_claims": [{"text": "Acme builds fast inference for coding agents",
                             "source_quote": "Acme builds fast inference for coding agents"}]}
+INFERNO = [{"text": "x", "fact_id": "F2"}]
 PASS = {"honesty": {"score": 5, "reason": "all supported"}, "specificity": {"score": 4, "reason": "ties F2 to Acme"},
         "tone": {"score": 5, "reason": "plain"}, "unsupported_statements": []}
 
@@ -87,27 +87,27 @@ def lead_dict(**kw):
 # ---- assembly -------------------------------------------------------------
 
 def test_recruiter_email_has_exact_fixed_lines(cfg):
-    e = A.assemble(cfg, lead_dict(recipient_kind="recruiter"), "Subj", "Middle text here.", "default")
+    e = A.assemble(cfg, lead_dict(recipient_kind="recruiter"), "Subj", "Middle text here.", INFERNO)
     assert e.body == f"Hi Jo,\n\n{OPENER} Middle text here.\n\n{CODE}\n\n{ASK}\n\n{CLOSING}"
 
 
 def test_generic_inbox_greets_the_company_team(cfg):
-    e = A.assemble(cfg, lead_dict(email="careers@acme.dev", first_name="Jo"), "S", "M.", "default")
+    e = A.assemble(cfg, lead_dict(email="careers@acme.dev", first_name="Jo"), "S", "M.", INFERNO)
     assert e.body.startswith("Hi Acme team,\n\n")
 
 
 def test_vc_gets_vc_ask(cfg):
-    e = A.assemble(cfg, lead_dict(recipient_kind="vc"), "S", "M.", "default")
+    e = A.assemble(cfg, lead_dict(recipient_kind="vc"), "S", "M.", INFERNO)
     assert f"\n\n{ASK_VC}\n\n{CLOSING}" in e.body
 
 
 def test_nontech_recruiter_gets_its_ask_and_the_portfolio(cfg):
-    e = A.assemble(cfg, lead_dict(recipient_kind="nontech_recruiter"), "S", "M.", "nlp")
+    e = A.assemble(cfg, lead_dict(recipient_kind="nontech_recruiter"), "S", "M.", INFERNO)
     assert e.body == f"Hi Jo,\n\n{OPENER} M.\n\n{CODE_GEN}\n\n{ASK_NT}\n\n{CLOSING}"
 
 
 def test_nlp_company_gets_the_nlp_project(cfg):
-    e = A.assemble(cfg, lead_dict(company_context="We do document AI for legal contracts."), "S", "M.", "default")
+    e = A.assemble(cfg, lead_dict(company_context="We do document AI for legal contracts."), "S", "M.", INFERNO)
     assert e.link_choice == "nlp" and CODE_NLP in e.body
 
 
@@ -143,7 +143,7 @@ def test_regression_hard_part_line_fails_grounding_and_judge(cfg):
     judge = FakeLLM({"honesty": {"score": 2, "reason": "claims an experience not in the facts"},
                      "specificity": {"score": 3, "reason": "vague"}, "tone": {"score": 4, "reason": "ok"},
                      "unsupported_statements": [middle]})
-    e = A.assemble(cfg, lead_dict(), "Agents at Acme", middle, "default")
+    e = A.assemble(cfg, lead_dict(), "Agents at Acme", middle, [])
     v = critic.critique(cfg, lead_dict(), e, {"aryan_claims": [], "company_claims": []}, judge)
     assert v.judge["honesty"]["score"] < 5 and not v.passed
     assert {"uncited_first_person_claim", "judge_honesty", "judge_unsupported"} <= {x.rule for x in v.violations}
@@ -151,11 +151,12 @@ def test_regression_hard_part_line_fails_grounding_and_judge(cfg):
 
 # ---- rules ----------------------------------------------------------------
 
-def rules_for(cfg, middle, subject="Inference at Acme"):
-    return [v.rule for v in critic.rule_checks(cfg, A.assemble(cfg, lead_dict(), subject, middle, "default"))]
+def rules_for(cfg, middle, subject="USC MS Data Science, ML engineer, interested in Acme"):
+    lead = lead_dict()
+    return [v.rule for v in critic.rule_checks(cfg, A.assemble(cfg, lead, subject, middle, INFERNO), lead)]
 
 
-BASE_MIDDLE = "Inferno uses INT8 KV-cache quantization, which fits how Acme builds fast inference."
+BASE_MIDDLE = "Acme builds fast inference. Inferno uses INT8 KV-cache quantization."
 
 
 def test_clean_middle_passes_rules(cfg):
@@ -163,7 +164,7 @@ def test_clean_middle_passes_rules(cfg):
 
 
 @pytest.mark.parametrize("middle, rule", [
-    (BASE_MIDDLE.replace(", which", " — which"), "banned_char"),
+    (BASE_MIDDLE.replace("inference. Inferno", "inference \u2014 Inferno"), "banned_char"),
     (BASE_MIDDLE + " Let's talk!", "banned_char"),
     ("I'm thrilled that " + BASE_MIDDLE, "banned_phrase"),
     (BASE_MIDDLE.replace("INT8", "INT8 at 2x"), "too_many_numbers"),       # 8 and 2: two in the middle
@@ -342,7 +343,7 @@ def test_after_send_component_4_takes_over(conn, cfg, tmp_path):
     g = NewSender()
     rep = send_new(conn, cfg, g, tmp_path)
     (m,) = g.new_emails()
-    assert m["Subject"] == "Inference engineer for CompanyA" and "In-Reply-To" not in m
+    assert m["Subject"] == "USC MS Data Science, ML engineer, interested in CompanyA" and "In-Reply-To" not in m
     assert [p.get_filename() for p in m.iter_attachments()] == ["resume.pdf"]
     row = write.lead_row(conn, lead["id"])
     assert (row["state"], row["next_action_at"], row["gmail_thread_id"]) == ("sent", "2026-12-16", "thread-sent1")
@@ -490,7 +491,7 @@ def test_cli_compose_stops_whole_run_on_first_config_error(tmp_path, monkeypatch
 
 # ---- schema v4 ------------------------------------------------------------
 
-def test_v3_drafts_migrate_to_v4_with_error_status(tmp_path):
+def test_v3_drafts_migrate_to_latest_with_error_status(tmp_path):
     c = db.init_db(db.connect(str(tmp_path / "v3.db")))
     lead = add_verified(c)
     c.executescript("""
@@ -505,7 +506,7 @@ def test_v3_drafts_migrate_to_v4_with_error_status(tmp_path):
               (lead["id"],))
     c.commit()
     db.init_db(c)
-    assert db.schema_version(c) == 4
+    assert db.schema_version(c) == db.LATEST
     assert c.execute("SELECT subject, status FROM drafts").fetchone()[:] == ("kept", "approved")
     c.execute("INSERT INTO drafts(lead_id, attempt, status, created_at) VALUES (?, 2, 'error', 'x')", (lead["id"],))
 
@@ -528,3 +529,180 @@ def test_dotenv_loaded_and_shell_wins(tmp_path, monkeypatch):
     finally:
         for k in ("COLDSTART_T_FILE", "COLDSTART_DB"):
             os.environ.pop(k, None)
+
+
+# ---- live-run regressions (data/test.db drafts #10, #12, #13-15) ----------
+
+REAL_FACTS = [
+    "MS Data Science at USC, finishing Dec 2026. Based in LA. On OPT, start Jan 10, no immediate sponsorship.",
+    "Inferno: LLM inference engine: INT8 KV-cache quantization (2x memory, 1.58 PPL), continuous batching, "
+    "speculative decoding (Qwen2.5-0.5B drafting for 1.5B), p50/p95/p99 latency harness benchmarked against vLLM.",
+    "Clausewise: QLoRA fine-tune for 41-class legal clause classification, 5.4x over baseline on 1,244 test examples.",
+    "Hackathon: 1st of 100+ teams with an 8-agent system.",
+    "Convexia (YC'25): built evals across 6 models with MLflow/SHAP, 100% reproducible.",
+]
+DISTYL = ("Distyl partners with the most ambitious enterprises to design and operationalize their AI transformations. "
+          "It delivers production AI systems in weeks or months across some of the world's most complex operating "
+          "environments, deploying purpose-built products that are customized to the business.")
+SNORKEL = ("Snorkel AI builds specialized training data, benchmarks, and evaluation environments. Snorkel partners with "
+           "frontier AI teams to build research-grade datasets, evaluation systems, and runnable environments.")
+PRIMARY = ("We back founders building things the world hasn't seen yet, at the moment before the world believes. "
+           "Primary is a specialized and scaled seed fund designed to actually deliver.")
+
+
+@pytest.fixture
+def real_cfg(cfg):
+    cfg["about"]["facts"] = REAL_FACTS
+    return cfg
+
+
+def test_link_inferno_middle_at_distyl_gets_inferno_link(real_cfg):
+    lead = lead_dict(company="Distyl", company_context=DISTYL, title="Recruiter", recipient_kind="recruiter")
+    e = A.assemble(real_cfg, lead, "S", "M.", [{"text": "I built Inferno", "fact_id": "F2"}])
+    assert e.link_choice == "default" and e.fixed["code_line"] == CODE
+
+
+def test_link_convexia_evals_middle_at_snorkel_gets_portfolio(real_cfg):
+    lead = lead_dict(company="Snorkel AI", company_context=SNORKEL, title="Senior Technical Recruiter & Sourcer",
+                     recipient_kind="recruiter")
+    e = A.assemble(real_cfg, lead, "S", "M.", [{"text": "I built evals across 6 models", "fact_id": "F5"}])
+    assert e.link_choice == "general" and e.fixed["code_line"] == CODE_GEN
+
+
+def test_link_clausewise_or_nlp_context_gets_nlp_and_vc_always_portfolio(real_cfg):
+    lead = lead_dict(company="Distyl", company_context=DISTYL, title="Recruiter", recipient_kind="recruiter")
+    assert A.assemble(real_cfg, lead, "S", "M.", [{"text": "x", "fact_id": "F3"}]).link_choice == "nlp"
+    nlp_ctx = lead | {"company_context": "We fine-tune models for document AI."}
+    assert A.assemble(real_cfg, nlp_ctx, "S", "M.", [{"text": "x", "fact_id": "F2"}]).link_choice == "nlp"
+    vc = lead | {"recipient_kind": "vc"}
+    assert A.assemble(real_cfg, vc, "S", "M.", [{"text": "x", "fact_id": "F3"}]).link_choice == "general"
+
+
+def test_writer_schema_has_no_link_choice():
+    assert "link_choice" not in write.WRITER_SCHEMA["properties"]
+    assert "link_choice" not in write.WRITER_SCHEMA["required"]
+
+
+def live_ground(middle, claims, company, context, kind="recruiter"):
+    return critic.grounding_checks(REAL_FACTS, context, middle, claims["aryan_claims"], claims["company_claims"],
+                                   company=company, kind=kind)
+
+
+def test_regression_draft_10_since_distyl_invents_a_reason():
+    middle = ("Since Distyl delivers production AI systems, I built Inferno, an LLM inference engine with "
+              "continuous batching and speculative decoding.")
+    claims = {"aryan_claims": [{"text": "I built Inferno, an LLM inference engine with continuous batching and "
+                                        "speculative decoding", "fact_id": "F2"}],
+              "company_claims": [{"text": "Distyl delivers production AI systems",
+                                  "source_quote": "It delivers production AI systems"}]}
+    rules = {v.rule for v in live_ground(middle, claims, "Distyl", DISTYL)}
+    assert {"invented_reason", "company_and_aryan_in_one_sentence"} <= rules
+    fixed = ("Distyl delivers production AI systems in weeks or months. I built Inferno, an LLM inference engine "
+             "with continuous batching and speculative decoding.")
+    claims["company_claims"][0] = {"text": "Distyl delivers production AI systems in weeks or months",
+                                   "source_quote": "delivers production AI systems in weeks or months"}
+    assert live_ground(fixed, claims, "Distyl", DISTYL) == []
+
+
+def test_regression_draft_12_and_11_snorkel_reasons():
+    since = ("Since Snorkel builds specialized training data, benchmarks, and evaluation environments, I wanted to "
+             "share that I built evals across 6 models with MLflow and SHAP.")
+    claims = {"aryan_claims": [{"text": "I built evals across 6 models with MLflow and SHAP", "fact_id": "F5"}],
+              "company_claims": [{"text": "Snorkel builds specialized training data, benchmarks, and evaluation "
+                                          "environments",
+                                  "source_quote": "Snorkel AI builds specialized training data, benchmarks, and "
+                                                  "evaluation environments."}]}
+    assert "invented_reason" in {v.rule for v in live_ground(since, claims, "Snorkel AI", SNORKEL)}
+    as_company = ("I built evals across 6 models with MLflow and SHAP as Snorkel AI partners with frontier AI teams.")
+    violations = live_ground(as_company, claims | {"company_claims": []}, "Snorkel AI", SNORKEL)
+    assert any(v.rule == "invented_reason" and "as snorkel" in v.detail for v in violations)
+
+
+def test_regression_draft_13_vc_connects_to_thesis():
+    middle = ("Primary backs founders building things the world hasn't seen yet, which connects to my work building "
+              "an LLM inference engine with INT8 KV-cache quantization.")
+    claims = {"aryan_claims": [{"text": "building an LLM inference engine with INT8 KV-cache quantization",
+                                "fact_id": "F2"}],
+              "company_claims": [{"text": "Primary backs founders building things the world hasn't seen yet",
+                                  "source_quote": "We back founders building things the world hasn't seen yet"}]}
+    rules = [v.rule for v in live_ground(middle, claims, "Primary Venture Partners", PRIMARY, kind="vc")]
+    assert "invented_reason" in rules and "company_and_aryan_in_one_sentence" in rules
+
+
+def test_vc_shape_one_fact_and_a_fund_quote():
+    two_facts = {"aryan_claims": [{"text": "I built Inferno", "fact_id": "F2"},
+                                  {"text": "a QLoRA fine-tune", "fact_id": "F3"}], "company_claims": []}
+    middle = "I built Inferno. I also did a QLoRA fine-tune."
+    shape = [v.detail for v in live_ground(middle, two_facts, "Primary Venture Partners", PRIMARY, kind="vc")
+             if v.rule == "vc_shape"]
+    assert shape == ["cite exactly one fact about Aryan (got 2)", "quote what the fund focuses on from the context"]
+    good = {"aryan_claims": [{"text": "I built Inferno, an LLM inference engine", "fact_id": "F2"}],
+            "company_claims": [{"text": "Primary is a specialized and scaled seed fund",
+                                "source_quote": "Primary is a specialized and scaled seed fund"}]}
+    middle = "Primary is a specialized and scaled seed fund. I built Inferno, an LLM inference engine."
+    assert live_ground(middle, good, "Primary Venture Partners", PRIMARY, kind="vc") == []
+
+
+def test_judge_rubric_is_kind_specific():
+    vc, rec = critic.judge_system("vc"), critic.judge_system("recruiter")
+    assert "why a portfolio company would want to hire him" in vc and "matches the fund" not in rec
+    assert "Do NOT score whether his work matches the fund's thesis" in vc
+    for text in (vc, rec):
+        assert "invented reason is dishonest -> honesty <= 3" in text
+
+
+def test_judge_gets_the_vc_rubric(conn, cfg):
+    lead = add_verified(conn, kind="vc", company="Acme")
+    judge = FakeLLM(PASS)
+    write.write_lead(conn, cfg, lead, FakeLLM(GOOD), judge)
+    assert "portfolio company" in judge.calls[0]["system"]
+
+
+def test_writer_prompt_has_shape_examples_and_vc_instructions(conn, cfg):
+    system, user = write.writer_prompt(cfg, add_verified(conn, kind="vc"))
+    assert "GOOD: \"Distyl delivers production AI systems" in system and "BAD:  \"Since Distyl" in system
+    assert "USC MS Data Science, ML engineer, interested in <Company>" in system
+    assert "VC / TALENT NETWORK" in user
+
+
+@pytest.mark.parametrize("subject, rule", [
+    ("AI engineering role", "generic_subject"),
+    ("MS Data Science student seeking ML roles", "generic_subject"),
+    ("MS Data Science student for evaluation systems", "generic_subject"),
+    ("Data Science MS student exploring venture opportunities", "generic_subject"),
+    ("USC MS Data Science grad, ML engineer, interested in Acme and its agents", "subject_too_long"),
+    ("Hello from Los Angeles", "subject_not_specific"),
+])
+def test_subject_rules(cfg, subject, rule):
+    from coldstart.style import lint_subject
+    got = [v.rule for v in lint_subject(subject, cfg, company="Acme", title="Recruiter", context=CONTEXT)]
+    assert rule in got
+
+
+@pytest.mark.parametrize("subject", ["USC MS Data Science, ML engineer, interested in Acme",
+                                     "ML engineer for coding agents"])
+def test_subject_ok(cfg, subject):
+    from coldstart.style import lint_subject
+    assert lint_subject(subject, cfg, company="Acme", title="Recruiter", context=CONTEXT) == []
+
+
+# ---- --redo ---------------------------------------------------------------
+
+def test_compose_redo_supersedes_old_approved_drafts(tmp_path, monkeypatch, capsys):
+    (tmp_path / "r.pdf").write_bytes(b"x")
+    (tmp_path / "outreach.toml").write_text(CFG_TOML.format(resume=tmp_path / "r.pdf"))
+    monkeypatch.setenv("COLDSTART_CONFIG", str(tmp_path / "outreach.toml"))
+    monkeypatch.setenv("COLDSTART_DB", str(tmp_path / "cli.db"))
+    c = db.init_db(db.connect(str(tmp_path / "cli.db")))
+    lead = add_verified(c, company="Acme", addr="a@acme.dev")
+    c.execute("INSERT INTO drafts(lead_id, attempt, subject, status, created_at) VALUES (?, 1, 'old', 'approved', 'x')",
+              (lead["id"],))
+    c.commit()
+    c.close()
+    monkeypatch.setattr(llm_mod, "from_config", lambda cfg: FakeLLM(RuntimeError("content")))
+    assert cli.main(["compose", "--all-verified"]) == 0
+    assert "nothing to write" in capsys.readouterr().out          # without --redo, approved leads are skipped
+    cli.main(["compose", "--all-verified", "--redo"])
+    c = db.connect(str(tmp_path / "cli.db"))
+    statuses = [r[0] for r in c.execute("SELECT status FROM drafts ORDER BY id")]
+    assert statuses[0] == "superseded" and statuses[1:] == ["rejected"] * 3
