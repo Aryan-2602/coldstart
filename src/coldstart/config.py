@@ -30,7 +30,7 @@ DEFAULTS = {
     },
     "resume": {"tailor": False, "max_bullets_per_role": 3, "max_projects": 3,
                "bank_path": "resume/bank.yaml", "suggestions_path": "resume/bank.suggestions.yaml",
-               "skills_evidence_path": "resume/skills_evidence.yaml",
+               "skills_evidence_path": "resume/skills_evidence.yaml", "conflicts_path": "resume/conflicts.yaml",
                "out_dir": "resume/out", "template": "resume/template.typ", "github": "", "site": "",
                "renderer": "gdocs", "template_doc_id": "", "gdocs_mailbox": "personal",
                "out_folder_name": "Coldstart resumes"},

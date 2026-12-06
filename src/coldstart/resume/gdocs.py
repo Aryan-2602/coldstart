@@ -211,7 +211,16 @@ class Layout:
     problems: list
 
 
-def map_layout(doc, bank):
+def in_template(item, main_source):
+    """Is this bank item on the main resume (so it must be found in the template doc)?"""
+    if main_source is None:
+        return True
+    return item.get("source") in (None, main_source) or main_source in (item.get("also_in") or [])
+
+
+def map_layout(doc, bank, main_source=None):
+    """Map the doc to the bank. With main_source, only items that come from the main resume (no
+    `source`, or that file) must be found; items merged from other resumes may be absent."""
     paras = paragraphs(doc)
     problems, sections, used = [], {}, set()
     body_end = max(p.end for p in paras) if paras else 1
@@ -221,7 +230,8 @@ def map_layout(doc, bank):
         hit = next((i for i, p in enumerate(paras) if i not in used and not p.is_bullet
                     and alnum(name) and alnum(p.body).startswith(alnum(name))), None)
         if hit is None:
-            problems.append(f"{kind} {sid}: no header paragraph starting with {name!r}")
+            if in_template(entry, main_source):
+                problems.append(f"{kind} {sid}: no header paragraph starting with {name!r}")
             continue
         used.add(hit)
         sec = Section(kind, sid, paras[hit])
@@ -259,7 +269,8 @@ def map_layout(doc, bank):
     order = sorted(sections.values(), key=lambda s: s.header.start)
     sections = {s.id: s for s in order}
     skills = {}
-    for cat in dict.fromkeys(s.get("category") for s in bank["skills"] if s.get("category")):
+    for cat in dict.fromkeys(s.get("category") for s in bank["skills"]
+                             if s.get("category") and in_template(s, main_source)):
         p = next((p for p in paras if not p.is_bullet and norm(p.body).startswith(norm(cat) + ":")), None)
         if p is None:
             problems.append(f"skills: no line starting with {cat + ':'!r}")
@@ -531,7 +542,8 @@ def doc_name(company, day):
 
 
 def render(client, rc, bank, sel, *, company, day, out_path, original_pdf, max_drops=5,
-           fidelity=FID.check, ats=None, wraps=None, max_skill_drops=12, out=print):
+           fidelity=FID.check, ats=None, wraps=None, max_skill_drops=12, out=print, layout_bank=None,
+           main_source=None):
     import json
     from pathlib import Path
     g = Guarded(client, rc["template_doc_id"])
@@ -543,7 +555,7 @@ def render(client, rc, bank, sel, *, company, day, out_path, original_pdf, max_d
     while True:
         doc_id = g.copy(g.template_id, doc_name(company, day), folder)
         doc = g.get(doc_id)
-        layout = map_layout(doc, bank)
+        layout = map_layout(doc, layout_bank or bank, main_source)
         if layout.problems:
             g.delete(doc_id)
             raise GDocsError("the Google Doc doesn't match the bank:\n  " + "\n  ".join(layout.problems))

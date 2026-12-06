@@ -437,10 +437,13 @@ def cmd_resume(a, conn):
     if (cfg := _cfg_or_exit()) is None:
         return 2
     rc = cfg["resume"]
+    a.args = a.arg if isinstance(a.arg, list) else ([a.arg] if a.arg else [])
+    a.arg = a.args[0] if a.args else None
     try:
         return {"extract": _resume_extract, "check": _resume_check, "suggest": _resume_suggest,
                 "tailor": _resume_tailor, "show": _resume_show, "markup": _resume_markup,
-                "render-base": _resume_render_base}[a.action](a, conn, cfg, rc)
+                "render-base": _resume_render_base, "merge": _resume_merge,
+                "review": _resume_review}[a.action](a, conn, cfg, rc)
     except B.BankError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -570,6 +573,72 @@ def _resume_markup(a, conn, cfg, rc):
     return 0
 
 
+def _resume_merge(a, conn, cfg, rc):
+    import shutil
+
+    from .resume import bank as B, merge as MG
+    main = Path(cfg["sender"]["resume_path"])
+    pdfs = [Path(x) for x in a.args] if a.args else sorted(
+        p for p in Path(rc["bank_path"]).parent.glob("*.pdf") if p.resolve() != main.resolve())
+    if not pdfs:
+        print("no other resume PDFs found")
+        return 0
+    bank = B.load_checked(rc["bank_path"], reviewed=False)
+    if (model := _llm_or_exit(cfg)) is None:
+        return 2
+    from .writer.llm import RetryingLLM
+    conflicts = MG.load_conflicts(rc["conflicts_path"])
+    m = MG.merge_pdfs(bank, conflicts, pdfs, RetryingLLM(model), main_source=main.name)
+    problems = B.check(m.bank)
+    if problems:
+        print("error: the merged bank is invalid (nothing written):\n  " + "\n  ".join(problems), file=sys.stderr)
+        return 1
+    backup = Path(rc["bank_path"]).with_suffix(".pre-merge.yaml")
+    shutil.copy(rc["bank_path"], backup)
+    B.save(m.bank, rc["bank_path"])
+    MG.save_conflicts(rc["conflicts_path"], m.conflicts)
+    r = m.report
+    print(f"\nwrote {rc['bank_path']} (backup: {backup}) and {rc['conflicts_path']}")
+    print(f"  same as a bullet already in the bank: {r['same']}")
+    for k in ("added_roles", "added_projects", "added_bullets", "added_achievements", "added_skills"):
+        print(f"  {k.replace('_', ' ')}: {len(r[k])}" + (f"  ({', '.join(map(str, r[k]))})" if r[k] else ""))
+    print(f"  conflicts: {len(set(r['conflicts']))}; titles seen: "
+          + (", ".join(f"{i}: {t}" for i, t in r["titles_seen"]) or "none"))
+    print("next: `coldstart resume review` (unreviewed items are left out of tailoring until approved)")
+    return 0
+
+
+def _resume_review(a, conn, cfg, rc):
+    from .resume import bank as B, merge as MG
+    bank = B.load_checked(rc["bank_path"], reviewed=False)
+    conflicts = MG.load_conflicts(rc["conflicts_path"])
+    if a.approve:
+        n = B.approve(bank, a.approve)
+        problems = B.check(bank)
+        if problems:
+            print("error: " + "; ".join(problems), file=sys.stderr)
+            return 1
+        B.save(bank, rc["bank_path"])
+        print(f"approved {n} item(s)")
+    items = B.pending(bank, conflicts)
+    if not items:
+        print("nothing waiting for review")
+        return 0
+    labels = {"role": "New roles", "project": "New projects", "title": "Titles seen on other resumes",
+              "bullet": "New bullets (alternatives in a role's pool)", "achievement": "New achievements",
+              "skill": "Skills only on other resumes (level: unreviewed)", "conflict": "Conflicts (resume/conflicts.yaml)"}
+    for kind, title in labels.items():
+        rows = [x for x in items if x[0] == kind]
+        if not rows:
+            continue
+        print(f"\n{title} ({len(rows)}):")
+        for _, i, label, src in rows:
+            print(f"  [{i}] {label}" + (f"   <- {src}" if src else ""))
+    print("\nLeft out of tailoring until approved. Approve with `coldstart resume review --approve ID ...`, "
+          "or edit bank.yaml (reviewed: true / level). Conflicts: set `chosen:` in conflicts.yaml.")
+    return 0
+
+
 def _resume_render_base(a, conn, cfg, rc):
     """Copy the template doc with NO changes, export it, and compare with the original PDF."""
     from datetime import date as _date
@@ -596,7 +665,7 @@ def _resume_render_base(a, conn, cfg, rc):
     print(f"copied the template (content unchanged) -> https://docs.google.com/document/d/{doc_id}/edit")
     print(f"exported {out}")
     if Path(rc["bank_path"]).exists():
-        layout = gdocs.map_layout(client.get(doc_id), B.load(rc["bank_path"]))
+        layout = gdocs.map_layout(client.get(doc_id), B.load(rc["bank_path"]), Path(cfg["sender"]["resume_path"]).name)
         n = sum(len(s.bullets) for s in layout.sections.values())
         print(f"mapped to the bank: {len(layout.sections)} sections, {n} bullets, {len(layout.skills)} skill lines")
         for p in layout.problems:
@@ -625,7 +694,9 @@ def _resume_tailor(a, conn, cfg, rc):
     if a.arg is None or not a.arg.isdigit():
         print("error: resume tailor <lead_id>", file=sys.stderr)
         return 2
-    bank = B.load_checked(rc["bank_path"])            # refuses while reviewed: false
+    full_bank = B.load_checked(rc["bank_path"])       # refuses while reviewed: false
+    from .resume import merge as MG
+    bank = B.eligible(full_bank, MG.load_conflicts(rc["conflicts_path"]))   # unreviewed / conflicting items left out
     lead = write.lead_row(conn, int(a.arg))
     if lead is None:
         print(f"error: no lead {a.arg}", file=sys.stderr)
@@ -674,7 +745,8 @@ def _resume_tailor(a, conn, cfg, rc):
         if rc["renderer"] == "gdocs":
             from .resume import gdocs
             res = gdocs.render(_gdocs_client(cfg), rc, bank, final.selection, company=lead["company"],
-                               day=_date.today(), out_path=path, original_pdf=original)
+                               day=_date.today(), out_path=path, original_pdf=original, layout_bank=full_bank,
+                               main_source=original.name)
             sel, dropped, gdoc_id, problems = res.selection, res.dropped, res.doc_id, res.problems
             dropped_skills = res.dropped_skills
         else:
@@ -890,8 +962,13 @@ def build_parser():
     rp.set_defaults(fn=cmd_report)
 
     rs = sub.add_parser("resume", help="resume bank and tailoring (component 6)")
-    rs.add_argument("action", choices=["extract", "check", "suggest", "tailor", "show", "markup", "render-base"])
-    rs.add_argument("arg", nargs="?", help="extract/markup: PDF path; tailor/show: lead id")
+    rs.add_argument("action", choices=["extract", "check", "suggest", "tailor", "show", "markup", "render-base",
+                                       "merge", "review"])
+    rs.add_argument("arg", nargs="*", help="extract/markup: PDF path; tailor/show: lead id; "
+                                           "merge: PDFs (default: resume/*.pdf except the main one)")
+    rs.add_argument("--approve", nargs="+", metavar="ID",
+                    help="review: approve these ids (role/project/bullet/achievement id, skill name, or "
+                         "'title:<role id>:<title>'); 'all-bullets' approves every pending bullet")
     rs.add_argument("--force", action="store_true",
                     help="extract: overwrite an existing bank.yaml; check: rebuild skills_evidence.yaml")
     rs.add_argument("--jd", help="tailor: job description file")

@@ -5,9 +5,16 @@
   experience [{id, org, official_title, approved_titles: [...], dates, location,
                bullets: [{id, text, tags[], numbers[]}]}]
   projects [{id, name, link, tags[], bullets: [...]}]
-  skills [{name, category, level: expert|proficient|familiar}]
+  skills [{name, category, level: expert|proficient|familiar|unreviewed}]
   achievements [{id, text}]
+  skill_categories [{label, source}]   # the skills-line labels any of Aryan's resumes uses
   reviewed: false        # tailoring refuses to run until Aryan has reviewed titles and skill levels
+
+Bank v2 (`coldstart resume merge`): every role / project / bullet / achievement / skill may carry
+`source` (the resume PDF it came from; `also_in` lists other PDFs with the same text) and a per-item
+`reviewed: false`, and a bullet may carry `conflict: <id>` (resume/conflicts.yaml). `eligible()` is
+the bank tailoring sees: unreviewed items, skills at level unreviewed and conflicting bullets that
+Aryan hasn't chosen are simply left out.
 
 `numbers` is derived from the bullet's text (numbers()); `resume check` flags a stale list.
 
@@ -19,7 +26,8 @@ import hashlib
 import re
 from pathlib import Path
 
-LEVELS = ("expert", "proficient", "familiar")
+LEVELS = ("expert", "proficient", "familiar", "unreviewed")
+USABLE_LEVELS = ("expert", "proficient")
 REVIEW_MSG = "review resume/bank.yaml (titles, skill levels), then set reviewed: true"
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 
@@ -234,6 +242,96 @@ def check(bank):
         if isinstance(a, dict) and a.get("id"):
             take(a["id"], f"achievements[{i}]")
     return p
+
+
+def eligible(bank, conflicts=()):
+    """The part of the bank tailoring may use (a deep copy). Excluded: items with reviewed: false,
+    skills at level unreviewed, and bullets in a conflict that isn't resolved in their favour
+    (conflicts: [{id, items: [{id}], chosen}]). A role or project left without bullets is excluded."""
+    import copy
+    bank = copy.deepcopy(bank)
+    chosen = {c["id"]: c.get("chosen") for c in conflicts or []}
+
+    def ok_bullet(b):
+        if b.get("reviewed") is False:
+            return False
+        c = b.get("conflict")
+        return c is None or chosen.get(c) == b["id"]
+
+    for key in ("experience", "projects"):
+        keep = []
+        for sec in bank.get(key) or []:
+            if sec.get("reviewed") is False:
+                continue
+            sec["bullets"] = [b for b in sec.get("bullets") or [] if ok_bullet(b)]
+            if sec["bullets"]:
+                keep.append(sec)
+        bank[key] = keep
+    bank["achievements"] = [a for a in bank.get("achievements") or [] if ok_bullet(a)]
+    bank["skills"] = [s for s in bank.get("skills") or [] if s.get("level") != "unreviewed"]
+    return bank
+
+
+def pending(bank, conflicts=()):
+    """What `coldstart resume review` lists: [(kind, id, label, source)]."""
+    out = []
+    for e in bank.get("experience") or []:
+        if e.get("reviewed") is False:
+            out.append(("role", e["id"], f"{e['org']} — {e['official_title']} ({e.get('dates', '')})", e.get("source")))
+        for t in e.get("titles_seen") or []:
+            if t["title"] not in e.get("approved_titles", []):
+                out.append(("title", e["id"], f"{e['org']}: {t['title']!r} (add to approved_titles?)", t.get("source")))
+    for p in bank.get("projects") or []:
+        if p.get("reviewed") is False:
+            out.append(("project", p["id"], p["name"], p.get("source")))
+    for sid, (_, b) in bullet_index(bank).items():
+        if b.get("reviewed") is False and not b.get("conflict"):
+            out.append(("bullet", sid, plain(b["text"]), b.get("source")))
+    for a in bank.get("achievements") or []:
+        if a.get("reviewed") is False and not a.get("conflict"):
+            out.append(("achievement", a["id"], plain(a["text"]), a.get("source")))
+    for s in bank.get("skills") or []:
+        if s.get("level") == "unreviewed":
+            out.append(("skill", s["name"], f"{s['name']} ({s.get('category', '')})", s.get("source")))
+    for c in conflicts or []:
+        if not c.get("chosen"):
+            out.append(("conflict", c["id"], f"{len(c['items'])} versions in {c['section']}", None))
+    return out
+
+
+def approve(bank, ids):
+    """Mark items reviewed. ids: role / project / bullet / achievement ids, skill names (-> proficient),
+    'title:<role id>:<title>' (-> approved_titles), or 'all-bullets'. Returns how many changed."""
+    n = 0
+    idx = bullet_index(bank)
+    secs = {s["id"]: s for s in (bank.get("experience") or []) + (bank.get("projects") or [])}
+    achs = {a["id"]: a for a in bank.get("achievements") or []}
+    for i in ids:
+        if i == "all-bullets":
+            for _, b in idx.values():
+                if b.get("reviewed") is False and not b.get("conflict"):
+                    b["reviewed"], n = True, n + 1
+        elif i.startswith("title:"):
+            _, rid, title = i.split(":", 2)
+            e = secs.get(rid)
+            if e is None or not any(t["title"] == title for t in e.get("titles_seen") or []):
+                raise BankError(f"no title {title!r} seen for role {rid!r}")
+            if title not in e["approved_titles"]:
+                e["approved_titles"].append(title)
+                n += 1
+        elif i in secs:
+            secs[i]["reviewed"], n = True, n + 1
+        elif i in idx:
+            idx[i][1]["reviewed"], n = True, n + 1
+        elif i in achs:
+            achs[i]["reviewed"], n = True, n + 1
+        else:
+            s = next((s for s in bank.get("skills") or [] if s["name"].lower() == i.lower()), None)
+            if s is None:
+                raise BankError(f"nothing to approve called {i!r}")
+            if s.get("level") == "unreviewed":
+                s["level"], n = "proficient", n + 1
+    return n
 
 
 def load_checked(path, *, reviewed=True):
