@@ -146,7 +146,7 @@ def bank_skill_for(bank, name):
 def validate_evidence(bank, entries):
     """Keep only entries whose name is verbatim in each kept bullet. Returns (kept, rejected) with
     kept = [{name, category, bullets, status}], rejected = [(name, reason)]."""
-    texts, cats = claim_texts(bank), categories(bank)
+    texts, cats = claim_texts(bank), allowed_labels(bank)
     kept, rejected = [], []
     for e in entries:
         name = " ".join(str(e.get("name") or "").split())
@@ -180,12 +180,12 @@ def validate_evidence(bank, entries):
 def build_evidence(bank, llm):
     """LLM pass -> validated entries (kept, rejected)."""
     texts = bullet_texts(bank)
-    user = ("CATEGORIES: " + " | ".join(categories(bank))
+    user = ("CATEGORIES: " + " | ".join(allowed_labels(bank))
             + "\nSKILLS LIST (already on the resume, by category):\n"
             + "\n".join(f"  {c}: {', '.join(ns)}" for c, ns in original_lines(bank).items())
             + "\n\nBULLETS:\n" + "\n".join(f"[{i}] {t}" for i, t in texts.items()))
     schema = copy.deepcopy(EVIDENCE_SCHEMA)
-    schema["properties"]["skills"]["items"]["properties"]["category"]["enum"] = categories(bank)
+    schema["properties"]["skills"]["items"]["properties"]["category"]["enum"] = allowed_labels(bank)
     out = llm.complete_json(EVIDENCE_SYSTEM, user, schema)
     return validate_evidence(bank, out.get("skills") or [])
 
