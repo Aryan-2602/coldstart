@@ -776,3 +776,57 @@ def test_judge_rubric_states_the_honest_shape_and_vc_expectations():
     assert "Naming specific portfolio companies is NOT expected" in vc
     assert "Quoting the fund's own description of its focus is REQUIRED" in vc
     assert "portfolio companies is NOT expected" not in rec
+
+
+# ---- company sentence vs verbatim quote (data/test.db drafts #24-26) -------
+
+DRAFT_24_MIDDLE = ("Distyl delivers production AI systems in weeks or months. I built Inferno, an LLM inference "
+                   "engine with INT8 KV-cache quantization.")
+INFERNO_CLAIM = {"text": "I built Inferno, an LLM inference engine with INT8 KV-cache quantization", "fact_id": "F2"}
+
+
+def test_regression_draft_24_with_verbatim_quote_passes():
+    claims = {"aryan_claims": [INFERNO_CLAIM],
+              "company_claims": [{"text": "Distyl delivers production AI systems in weeks or months",
+                                  "source_quote": "It delivers production AI systems in weeks or months"}]}
+    assert live_ground(DRAFT_24_MIDDLE, claims, "Distyl", DISTYL) == []
+
+
+def test_regression_draft_24_rewritten_quote_still_fails_the_verbatim_check():
+    claims = {"aryan_claims": [INFERNO_CLAIM],
+              "company_claims": [{"text": "Distyl delivers production AI systems in weeks or months",
+                                  "source_quote": "Distyl delivers production AI systems in weeks or months"}]}
+    assert [v.rule for v in live_ground(DRAFT_24_MIDDLE, claims, "Distyl", DISTYL)] == \
+        ["company_quote_not_in_context"]
+
+
+def test_company_sentence_not_supported_by_its_quote_fails():
+    middle = "Distyl builds autonomous trucks for mining sites. I built Inferno, an LLM inference engine with INT8 KV-cache quantization."
+    claims = {"aryan_claims": [INFERNO_CLAIM],
+              "company_claims": [{"text": "Distyl builds autonomous trucks for mining sites",
+                                  "source_quote": "It delivers production AI systems in weeks or months"}]}
+    assert [v.rule for v in live_ground(middle, claims, "Distyl", DISTYL)] == \
+        ["company_sentence_not_supported_by_quote"]
+
+
+@pytest.mark.parametrize("sentence, quote, ok", [
+    ("Distyl delivers production AI systems in weeks or months", "It delivers production AI systems in weeks or months", True),
+    ("Distyl delivers production AI systems within weeks", "It delivers production AI systems in weeks or months", True),   # light paraphrase
+    ("Primary backs founders building things the world hasn't seen yet",
+     "We back founders building things the world hasn't seen yet", True),       # 8/9 words: "backs" vs "back"
+    ("Snorkel AI builds robots for warehouses", "Our partners include frontier AI teams", False),
+    ("Distyl is the leading AI company for enterprises", "It delivers production AI systems in weeks or months", False),
+])
+def test_sentence_support_threshold(sentence, quote, ok):
+    company = sentence.split()[0] if not sentence.startswith("Snorkel") else "Snorkel AI"
+    assert critic.sentence_supported(sentence, quote, company) is ok
+
+
+def test_writer_told_to_quote_verbatim_and_vc_to_prefer_investment_focus(conn, cfg):
+    system, _ = write.writer_prompt(cfg, add_verified(conn, kind="recruiter"))
+    assert "source_quote: an exact span copied VERBATIM from COMPANY CONTEXT" in system
+    assert 'source_quote "It delivers production AI systems in weeks or months"' in system
+    props = write.WRITER_SCHEMA["properties"]["company_claims"]["items"]["properties"]
+    assert "verbatim" in props["source_quote"]["description"]
+    _, user = write.writer_prompt(cfg, add_verified(conn, kind="vc", company="Fund", addr="p@fund.vc"))
+    assert "prefer a context sentence about what the fund invests in or who it backs" in user

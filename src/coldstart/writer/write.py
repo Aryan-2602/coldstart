@@ -22,7 +22,13 @@ WRITER_SCHEMA = {
             "type": "object", "properties": {"text": {"type": "string"}, "fact_id": {"type": "string"}},
             "required": ["text", "fact_id"]}},
         "company_claims": {"type": "array", "items": {
-            "type": "object", "properties": {"text": {"type": "string"}, "source_quote": {"type": "string"}},
+            "type": "object", "properties": {
+                "text": {"type": "string",
+                         "description": "the company sentence as written in the middle; may paraphrase the "
+                                        "quote lightly or swap a leading It/We/They/Our for the company name"},
+                "source_quote": {"type": "string",
+                                 "description": "an exact span copied verbatim from COMPANY CONTEXT, unchanged, "
+                                                "including a leading It/We/They/Our"}},
             "required": ["text", "source_quote"]}},
     },
     "required": ["subject", "middle", "aryan_claims", "company_claims"],
@@ -47,8 +53,14 @@ Hard rules:
   exact text you used from the middle and its fact id (e.g. "F2").
 - No opinions, lessons, feelings or experiences that are not in the facts. Lines like "the hard part was...",
   "I learned...", "I love..." are forbidden.
-- Statements about the company come only from COMPANY CONTEXT. Cite each in company_claims with the exact
-  text you used and a verbatim source_quote copied from the context.
+- Statements about the company come only from COMPANY CONTEXT. Cite each in company_claims:
+    text:         the sentence exactly as it appears in your middle. It may paraphrase the context lightly
+                  or swap a leading "It"/"We"/"They"/"Our" for the company name.
+    source_quote: an exact span copied VERBATIM from COMPANY CONTEXT, character for character. Never put
+                  your rewritten sentence here; keep the context's own "It"/"We" if it starts that way.
+  Example: context "It delivers production AI systems in weeks or months." ->
+    text "Distyl delivers production AI systems in weeks or months",
+    source_quote "It delivers production AI systems in weeks or months"
 - If unsure, leave it out. Shorter and true beats longer and vague.
 - Style: no em dashes, no exclamation marks, none of the banned phrases. At most one number in the middle,
   and only a number that appears in a fact you cite. Model names like "INT8" or "Qwen2.5" count as numbers.
@@ -58,7 +70,10 @@ Hard rules:
 
 VC_INSTRUCTIONS = """THIS RECIPIENT IS A VC / TALENT NETWORK. Sentence 1: what the fund focuses on, quoted from the
 context. Sentence 2: what Aryan builds, from exactly ONE cited fact. Do not claim or imply that his project
-relates to the fund's thesis; the point is that a portfolio company might want to hire him."""
+relates to the fund's thesis; the point is that a portfolio company might want to hire him.
+For sentence 1, prefer a context sentence about what the fund invests in or who it backs over a
+self-description slogan: "We back founders building things the world hasn't seen yet" is better than
+"Primary is a specialized and scaled seed fund designed to actually deliver"."""
 
 
 @dataclass

@@ -124,6 +124,28 @@ def rule_checks(cfg, email, lead):
     return out
 
 
+LEADING_PRONOUN_RE = re.compile(r"^\s*(it|we|they|our)\b", re.I)
+TOKEN_RE = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
+SUPPORT_THRESHOLD = 0.8
+
+
+def _tokens(text):
+    return set(TOKEN_RE.findall((text or "").lower()))
+
+
+def sentence_supported(sentence, quote, company):
+    """Is the email's company sentence a light restatement of its (verbatim) quote? A leading
+    It/We/They/Our in the quote stands for the company's name; then at least 80% of the
+    sentence's words must appear in the quote. Word overlap can't see a meaning change made with the
+    same words ("Our partners include X" vs "<Co> partners with X"); the LLM judge is the backstop
+    for that."""
+    quote = LEADING_PRONOUN_RE.sub(company or "", quote or "", count=1)
+    words = _tokens(sentence)
+    if not words:
+        return False
+    return len(words & _tokens(quote)) / len(words) >= SUPPORT_THRESHOLD
+
+
 def _reason_violations(middle, aryan_claims, company_claims, company):
     """Rule: a true company fact and a true Aryan fact may not be joined by an invented reason.
     Required shape: one sentence about the company, then a separate sentence about Aryan.
@@ -188,8 +210,13 @@ def grounding_checks(facts, company_context, middle, aryan_claims, company_claim
     ctx = norm(company_context)
     for c in company_claims:
         q = norm(c.get("source_quote"))
-        if not q or q not in ctx:
-            out.append(Violation("company_quote_not_in_context", repr(c.get("source_quote"))))
+        if not q or q not in ctx:      # (a) the quote itself: an exact span of company_context
+            out.append(Violation("company_quote_not_in_context",
+                                 f"{c.get('source_quote')!r}: copy an exact span of COMPANY CONTEXT"))
+        if q and not sentence_supported(c.get("text", ""), c.get("source_quote", ""), company):
+            # (b) the sentence in the email: a light paraphrase of that quote
+            out.append(Violation("company_sentence_not_supported_by_quote",
+                                 f"{c.get('text')!r} is not a restatement of {c.get('source_quote')!r}"))
     covers = [norm(t) for t in claims if norm(t)]
     for sentence in filter(None, SENTENCE_RE.split(middle.strip())):
         if any(t in norm(sentence) for t in covers):
