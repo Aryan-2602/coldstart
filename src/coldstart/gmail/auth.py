@@ -1,0 +1,118 @@
+"""OAuth for the two mailboxes (personal Gmail, USC Google Workspace).
+
+Client: secrets/google_client.json (a Desktop-app OAuth client). If that file is absent,
+a single secrets/client_secret_*.json as downloaded from Google Cloud is used instead.
+Tokens: secrets/token_<mailbox>.json, chmod 600. $COLDSTART_SECRETS overrides secrets/.
+"""
+import os
+from datetime import datetime
+from pathlib import Path
+
+SCOPES = [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.send",   # for component 4; requested now to avoid re-consent
+]
+MAILBOXES = ("personal", "usc")
+
+
+class AuthError(Exception):
+    """A user-facing auth problem. The CLI prints the message, never a traceback."""
+
+
+def secrets_dir():
+    return Path(os.environ.get("COLDSTART_SECRETS", "secrets"))
+
+
+def token_path(mailbox):
+    return secrets_dir() / f"token_{mailbox}.json"
+
+
+def client_path():
+    d = secrets_dir()
+    p = d / "google_client.json"
+    if p.exists():
+        return p
+    found = sorted(d.glob("client_secret_*.json"))
+    if len(found) == 1:
+        return found[0]
+    raise AuthError(f"no OAuth client found: save your Desktop-app client JSON as {p}")
+
+
+def expired_msg(mailbox):
+    return (f"token for {mailbox} expired (Testing-mode tokens last 7 days): "
+            f"run `coldstart auth {mailbox}`")
+
+
+def is_authorized(mailbox):
+    return token_path(mailbox).exists()
+
+
+def _save(creds, mailbox):
+    p = token_path(mailbox)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(creds.to_json())
+    os.chmod(p, 0o600)
+
+
+def load_credentials(mailbox):
+    """Valid credentials for `mailbox`, refreshing if needed; AuthError otherwise."""
+    if mailbox not in MAILBOXES:
+        raise AuthError(f"unknown mailbox {mailbox!r}; use one of {', '.join(MAILBOXES)}")
+    p = token_path(mailbox)
+    if not p.exists():
+        raise AuthError(f"{mailbox} is not authorized: run `coldstart auth {mailbox}`")
+    try:
+        from google.auth.exceptions import RefreshError
+        from google.auth.transport.requests import Request
+        from google.oauth2.credentials import Credentials
+    except ImportError:
+        raise AuthError('Gmail support is not installed: pip install -e ".[gmail]"')
+    try:
+        creds = Credentials.from_authorized_user_file(str(p), SCOPES)
+    except (ValueError, OSError) as e:
+        raise AuthError(f"token for {mailbox} is unreadable ({e}): run `coldstart auth {mailbox}`")
+    if not creds.valid:
+        if not creds.refresh_token:
+            raise AuthError(expired_msg(mailbox))
+        try:
+            creds.refresh(Request())
+        except RefreshError:
+            raise AuthError(expired_msg(mailbox)) from None
+        _save(creds, mailbox)
+    return creds
+
+
+def authorize(conn, mailbox, out=print):
+    """Interactive browser sign-in; saves the token and records the address in `mailboxes`."""
+    if mailbox not in MAILBOXES:
+        raise AuthError(f"unknown mailbox {mailbox!r}; use one of {', '.join(MAILBOXES)}")
+    try:
+        from google_auth_oauthlib.flow import InstalledAppFlow
+    except ImportError:
+        raise AuthError('Gmail support is not installed: pip install -e ".[gmail]"')
+    flow = InstalledAppFlow.from_client_secrets_file(str(client_path()), SCOPES)
+    out(f"Opening a browser to sign in to your {mailbox} account...")
+    try:
+        creds = flow.run_local_server(port=0, open_browser=True, timeout_seconds=300,
+                                      authorization_prompt_message="If no browser opened, visit: {url}",
+                                      success_message="Coldstart is authorized. You can close this tab.")
+    except Exception as e:  # access_denied, admin_policy_enforced, timeout, closed tab...
+        hint = (" USC's Google Workspace admin may block third-party apps; everything else works "
+                "with only `personal` authorized." if mailbox == "usc" else "")
+        raise AuthError(f"sign-in for {mailbox} did not complete ({type(e).__name__}: {e}).{hint}")
+    if creds is None:
+        raise AuthError(f"sign-in for {mailbox} timed out or was blocked; nothing was saved")
+    _save(creds, mailbox)
+
+    from .client import GmailClient
+    profile = GmailClient(creds).profile()
+    with conn:
+        conn.execute(
+            "INSERT INTO mailboxes(name, address, history_id) VALUES (?,?,?) "
+            "ON CONFLICT(name) DO UPDATE SET address=excluded.address, history_id=excluded.history_id",
+            (mailbox, profile["emailAddress"], str(profile.get("historyId", ""))))
+    out(f"{mailbox}: authorized as {profile['emailAddress']} at "
+        f"{datetime.now().isoformat(timespec='seconds')}; token in {token_path(mailbox)}")
+    return profile["emailAddress"]

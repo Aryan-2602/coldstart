@@ -1,0 +1,159 @@
+{
+ "messages": {
+  "dsn1": {
+   "id": "dsn1",
+   "threadId": "t-one",
+   "labelIds": [
+    "INBOX"
+   ],
+   "snippet": "Address not found",
+   "internalDate": "1795629900000",
+   "payload": {
+    "mimeType": "text/plain",
+    "headers": [
+     {
+      "name": "From",
+      "value": "Mail Delivery Subsystem <mailer-daemon@googlemail.com>"
+     },
+     {
+      "name": "To",
+      "value": "me@example.com"
+     },
+     {
+      "name": "Subject",
+      "value": "Delivery Status Notification (Failure)"
+     },
+     {
+      "name": "X-Failed-Recipients",
+      "value": "one@coldco.dev"
+     }
+    ],
+    "body": {
+     "size": 17,
+     "data": "QWRkcmVzcyBub3QgZm91bmQ"
+    }
+   }
+  },
+  "dsn2": {
+   "id": "dsn2",
+   "threadId": "t-x",
+   "labelIds": [
+    "INBOX"
+   ],
+   "snippet": "",
+   "internalDate": "1795683600000",
+   "payload": {
+    "mimeType": "multipart/report",
+    "headers": [
+     {
+      "name": "From",
+      "value": "postmaster@mx.twoco.dev"
+     },
+     {
+      "name": "To",
+      "value": "me@example.com"
+     },
+     {
+      "name": "Subject",
+      "value": "Undeliverable"
+     }
+    ],
+    "body": {
+     "size": 0
+    },
+    "parts": [
+     {
+      "mimeType": "text/plain",
+      "headers": [],
+      "body": {
+       "data": "RGVsaXZlcnkgaGFzIGZhaWxlZCB0byB0aGVzZSByZWNpcGllbnRzLg"
+      }
+     },
+     {
+      "mimeType": "message/delivery-status",
+      "headers": [],
+      "body": {
+       "data": "UmVwb3J0aW5nLU1UQTogZG5zOyBteC50d29jby5kZXYKCkZpbmFsLVJlY2lwaWVudDogcmZjODIyOyB0d29AdHdvY28uZGV2CkFjdGlvbjogZmFpbGVkClN0YXR1czogNS4xLjEK"
+      }
+     }
+    ]
+   }
+  },
+  "dsn3": {
+   "id": "dsn3",
+   "threadId": "t-y",
+   "labelIds": [
+    "INBOX"
+   ],
+   "snippet": "",
+   "internalDate": "1795687200000",
+   "payload": {
+    "mimeType": "multipart/report",
+    "headers": [
+     {
+      "name": "From",
+      "value": "MAILER-DAEMON@mx.threeco.dev"
+     },
+     {
+      "name": "To",
+      "value": "me@example.com"
+     },
+     {
+      "name": "Subject",
+      "value": "Returned mail"
+     }
+    ],
+    "body": {
+     "size": 0
+    },
+    "parts": [
+     {
+      "mimeType": "text/plain",
+      "headers": [],
+      "body": {
+       "data": "WW91ciBtYWlsIGNvdWxkIG5vdCBiZSBzZW50Lg"
+      }
+     },
+     {
+      "mimeType": "message/rfc822",
+      "headers": [],
+      "body": {
+       "size": 0
+      },
+      "parts": [
+       {
+        "mimeType": "text/plain",
+        "headers": [
+         {
+          "name": "From",
+          "value": "Aryan <me@example.com>"
+         },
+         {
+          "name": "To",
+          "value": "Three <three@threeco.dev>"
+         }
+        ],
+        "body": {
+         "data": "aGk"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "searches": [
+  {
+   "match": [
+    "from:(mailer-daemon OR postmaster)"
+   ],
+   "ids": [
+    {
+     "id": "dsn1",
+     "threadId": "t-one"
+    }
+   ]
+  }
+ ]
+}

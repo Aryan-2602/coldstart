@@ -1,4 +1,6 @@
--- Coldstart leads store. Apply with foreign_keys ON (db.connect does this).
+-- Coldstart leads store: the full current schema (user_version 2), used for fresh DBs.
+-- Existing DBs are upgraded by the versioned migrations in db.py. Keep both in sync.
+-- Apply with foreign_keys ON (db.connect does this).
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS contacts (
@@ -21,6 +23,7 @@ CREATE TABLE IF NOT EXISTS leads (
     origin           TEXT NOT NULL CHECK (origin IN ('cold', 'warm', 'agency')),
     mailbox          TEXT NOT NULL CHECK (mailbox IN ('personal', 'usc')),
     thread_ref       TEXT,          -- Gmail thread id, e.g. 1882248024732662616 or r-680...
+    gmail_thread_id  TEXT,          -- Gmail API (hex) thread id, resolved by `coldstart sync`
     state            TEXT NOT NULL, -- valid values live in states.py
     next_action_at   TEXT,          -- ISO date; when Aryan must act next
     last_activity_at TEXT,
@@ -38,7 +41,15 @@ CREATE TABLE IF NOT EXISTS events (
     type    TEXT NOT NULL CHECK (type IN ('sent', 'followup_sent', 'reply', 'bounce',
                  'auto_reply', 'interview', 'rejection', 'state_change', 'note')),
     at      TEXT NOT NULL,
-    detail  TEXT   -- JSON
+    detail  TEXT,  -- JSON
+    gmail_message_id TEXT UNIQUE   -- never record the same Gmail message twice
+);
+
+CREATE TABLE IF NOT EXISTS mailboxes (
+    name         TEXT PRIMARY KEY CHECK (name IN ('personal', 'usc')),
+    address      TEXT,
+    last_sync_at TEXT,
+    history_id   TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_leads_state_next ON leads(state, next_action_at);

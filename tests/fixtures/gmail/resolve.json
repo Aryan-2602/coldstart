@@ -1,0 +1,44 @@
+{
+ "threads": {
+  "1a1f169b1d5efb58": {
+   "id": "1a1f169b1d5efb58",
+   "messages": []
+  }
+ },
+ "searches": [
+  {
+   "match": [
+    "in:sent",
+    "to:one@coldco.dev",
+    "after:2026/11/24",
+    "before:2026/11/27"
+   ],
+   "ids": [
+    {
+     "id": "s1",
+     "threadId": "t-one"
+    },
+    {
+     "id": "s1b",
+     "threadId": "t-one"
+    }
+   ]
+  },
+  {
+   "match": [
+    "in:sent",
+    "to:two@twoco.dev"
+   ],
+   "ids": [
+    {
+     "id": "s2",
+     "threadId": "t-a"
+    },
+    {
+     "id": "s3",
+     "threadId": "t-b"
+    }
+   ]
+  }
+ ]
+}

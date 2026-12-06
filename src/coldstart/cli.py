@@ -8,6 +8,8 @@
   coldstart move <lead_id> <state> [--note TEXT] [--reopen]
   coldstart set-next <lead_id> <YYYY-MM-DD>
   coldstart verify-contact <email>
+  coldstart auth <personal|usc>
+  coldstart sync [--mailbox M] [--since YYYY-MM-DD] [--apply] [--classify]
 
 DB path: data/coldstart.db, or $COLDSTART_DB.
 """
@@ -19,6 +21,7 @@ from pathlib import Path
 
 from .store import db, importers, states as S
 from .verify import checker
+from .gmail import auth as gauth
 
 DATA = Path("data")
 RECRUITERS_CSV = DATA / "Recruiter Emails Tracker - Recruiters.csv"
@@ -159,6 +162,41 @@ def cmd_verify_contact(a, conn):
     return 1
 
 
+def cmd_auth(a, conn):
+    gauth.authorize(conn, a.mailbox)
+
+
+def cmd_sync(a, conn):
+    from .gmail.client import GmailClient
+    from .gmail.watcher import gemini_classifier, sync_mailbox
+    if a.mailbox:
+        boxes = [a.mailbox]
+    else:
+        boxes = [m for m in gauth.MAILBOXES if gauth.is_authorized(m)]
+        for m in gauth.MAILBOXES:
+            if m not in boxes:
+                n = conn.execute("SELECT count(*) FROM leads WHERE mailbox=?", (m,)).fetchone()[0]
+                print(f"[{m}] not authorized; skipping {n} leads (run `coldstart auth {m}`)")
+        if not boxes:
+            print("error: no mailbox is authorized: run `coldstart auth personal`", file=sys.stderr)
+            return 2
+    classify = None
+    if a.classify:
+        classify = gemini_classifier()
+        if classify is None:
+            print("--classify: GEMINI_API_KEY is not set; skipping classification")
+    rc = 0
+    for m in boxes:
+        try:
+            gmail = GmailClient(gauth.load_credentials(m), m)
+            sync_mailbox(conn, gmail, m, since=a.since, apply=a.apply, bounced_path=a.bounced,
+                         classify=classify)
+        except gauth.AuthError as e:   # one mailbox failing must not stop the other
+            print(f"error: {e}", file=sys.stderr)
+            rc = 2
+    return rc
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="coldstart")
     p.add_argument("--db", default=None, help="SQLite path (default $COLDSTART_DB or data/coldstart.db)")
@@ -203,6 +241,20 @@ def build_parser():
     v.add_argument("email")
     v.add_argument("--suppress", default=str(BOUNCED_TXT))
     v.set_defaults(fn=cmd_verify_contact)
+
+    au = sub.add_parser("auth", help="sign in to a mailbox (opens a browser)")
+    au.add_argument("mailbox", choices=gauth.MAILBOXES)
+    au.set_defaults(fn=cmd_auth)
+
+    sy = sub.add_parser("sync", help="read Gmail: thread ids, bounces, replies (dry run unless --apply)")
+    sy.add_argument("--mailbox", choices=gauth.MAILBOXES)
+    sy.add_argument("--since", type=lambda s: date.fromisoformat(s).isoformat(),
+                    help="look back to this date (default: last sync, or 30 days)")
+    sy.add_argument("--apply", action="store_true", help="write changes (default is a dry run)")
+    sy.add_argument("--classify", action="store_true",
+                    help="label replies with Gemini (needs GEMINI_API_KEY; GEMINI_MODEL optional)")
+    sy.add_argument("--bounced", default=str(BOUNCED_TXT))
+    sy.set_defaults(fn=cmd_sync)
     return p
 
 
@@ -213,6 +265,9 @@ def main(argv=None):
     try:
         db.init_db(conn)   # idempotent; avoids "no such table" on a fresh path
         return a.fn(a, conn) or 0
+    except gauth.AuthError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     finally:
         conn.close()
 

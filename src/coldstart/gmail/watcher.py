@@ -1,0 +1,384 @@
+"""Inbox watcher: reads Gmail, updates the leads store. Never sends, labels or modifies mail.
+
+Per mailbox, inside ONE transaction (committed with --apply, rolled back on a dry run):
+  1. resolve leads' Gmail API thread ids
+  2. detect bounces (mailer-daemon / postmaster DSNs) -> bounced + suppression list
+  3. detect replies and auto-replies in known threads -> replied / your_move
+  4. stamp mailboxes.last_sync_at
+Files (data/bounced.txt) are only written after an --apply commit.
+"""
+import base64
+import json
+import os
+import re
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from email.utils import getaddresses, parseaddr
+from pathlib import Path
+from typing import Callable, Optional
+
+from ..store import importers, states as S
+
+DAEMON_RE = re.compile(r"mailer-daemon|postmaster", re.I)
+AUTO_SUBJECT_RE = re.compile(r"out of office|automatic reply|auto-reply|\booo\b", re.I)
+EMAIL_RE = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+RECIPIENT_RE = re.compile(r"^(?:Final|Original)-Recipient:\s*rfc822;\s*(\S+)", re.I | re.M)
+UNDELIVERED_RE = re.compile(
+    r"(?:wasn't delivered to|could not be delivered to|delivery to the following recipients? failed"
+    r"(?: permanently)?:?)\s*<?(" + EMAIL_RE.pattern + ")", re.I)
+WARM_TO_YOUR_MOVE = {S.AWAITING_REPLY, S.STALLED, S.RESCHEDULING}
+CLASSIFY_LABELS = ("interview", "rejection", "question", "other")
+LABEL_STATE = {"interview": S.INTERVIEWING, "rejection": S.CLOSED}
+
+
+# ---- message helpers ------------------------------------------------------
+
+def thread_hex(ref):
+    """Gmail web UI decimal thread id -> API hex id."""
+    return format(int(ref), "x")
+
+
+def headers(msg):
+    out = {}
+    for h in msg.get("payload", {}).get("headers", []):
+        out.setdefault(h["name"].lower(), h["value"])
+    return out
+
+
+def msg_time(msg):
+    return datetime.fromtimestamp(int(msg["internalDate"]) / 1000)
+
+
+def sender(msg):
+    return parseaddr(headers(msg).get("from", ""))[1].lower()
+
+
+def _walk(part):
+    yield part
+    for p in part.get("parts", []) or []:
+        yield from _walk(p)
+
+
+def _decode(data):
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+
+
+def body_text(msg):
+    """All decoded text in a message (every part with inline data)."""
+    return "\n".join(_decode(p["body"]["data"]) for p in _walk(msg.get("payload", {}))
+                     if p.get("body", {}).get("data"))
+
+
+def failed_recipients(msg):
+    """Addresses a DSN says failed: X-Failed-Recipients, else the DSN body, else the original's To."""
+    h = headers(msg)
+    if h.get("x-failed-recipients"):
+        return _clean(a for _, a in getaddresses([h["x-failed-recipients"]]))
+    text = body_text(msg)
+    found = RECIPIENT_RE.findall(text) or UNDELIVERED_RE.findall(text)
+    if found:
+        return _clean(found)
+    tos = []
+    for p in _walk(msg.get("payload", {})):    # nested original message parts
+        if p is msg.get("payload"):
+            continue
+        to = headers({"payload": p}).get("to")
+        if to:
+            tos += [a for _, a in getaddresses([to])]
+    tos += re.findall(r"^To:\s*(.+)$", text, re.M)   # text/rfc822-headers bodies
+    return _clean(a for _, a in getaddresses(tos)) if tos else []
+
+
+def _clean(addrs):
+    out = []
+    for a in addrs:
+        a = a.strip().strip("<>.,;").lower()
+        if EMAIL_RE.fullmatch(a) and a not in out:
+            out.append(a)
+    return out
+
+
+def is_auto_reply(msg):
+    h = headers(msg)
+    return (h.get("auto-submitted", "no").strip().lower() != "no"
+            or "x-autoreply" in h or "x-autorespond" in h
+            or h.get("precedence", "").strip().lower() == "auto_reply"
+            or bool(AUTO_SUBJECT_RE.search(h.get("subject", ""))))
+
+
+def _parse_ts(s):
+    if not s:
+        return None
+    return datetime.combine(date.fromisoformat(s), datetime.min.time()) if len(s) == 10 \
+        else datetime.fromisoformat(s)
+
+
+# ---- optional LLM classification ------------------------------------------
+
+def gemini_classifier(out=print):
+    """A classify(text) -> label|None callable, or None if GEMINI_API_KEY is not set.
+    Any failure returns None: an LLM call must never fail the sync."""
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        return None
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+    def classify(text):
+        prompt = ("Classify this reply to a job seeker's email as exactly one word: "
+                  "interview (they want to schedule a call or interview), rejection, question, or other.\n\n"
+                  + text[:4000])
+        body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode()
+        req = urllib.request.Request(url, data=body, headers={
+            "Content-Type": "application/json", "x-goog-api-key": key})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                resp = json.load(r)
+            word = resp["candidates"][0]["content"]["parts"][0]["text"].strip().lower()
+            word = re.sub(r"[^a-z]", "", word.split()[0]) if word else ""
+            return word if word in CLASSIFY_LABELS else "other"
+        except Exception as e:
+            out(f"  ! classify skipped ({type(e).__name__})")
+            return None
+    return classify
+
+
+# ---- the sync -------------------------------------------------------------
+
+@dataclass
+class Stats:
+    resolved: int = 0
+    unresolved: int = 0
+    bounces: int = 0
+    replies: int = 0
+    auto_replies: int = 0
+    state_changes: int = 0
+    notes: list = field(default_factory=list)
+
+    def line(self):
+        return (f"threads resolved {self.resolved}, unresolved {self.unresolved}; bounces {self.bounces}; "
+                f"replies {self.replies}; auto-replies {self.auto_replies}; state changes {self.state_changes}")
+
+
+class MailboxSync:
+    def __init__(self, conn, gmail, mailbox, *, since=None, apply=False, today=None,
+                 bounced_path="data/bounced.txt", classify: Optional[Callable] = None, out=print):
+        self.conn, self.gmail, self.mailbox = conn, gmail, mailbox
+        self.apply, self.classify, self.out = apply, classify, out
+        self.today = today or date.today()
+        self.bounced_path = Path(bounced_path)
+        row = conn.execute("SELECT address, last_sync_at FROM mailboxes WHERE name=?", (mailbox,)).fetchone()
+        self.address = (row["address"] if row and row["address"] else gmail.profile()["emailAddress"]).lower()
+        if since is None:
+            since = (date.fromisoformat(row["last_sync_at"][:10]) - timedelta(days=1)
+                     if row and row["last_sync_at"] else self.today - timedelta(days=30))
+        self.since = since if isinstance(since, date) else date.fromisoformat(since)
+        self.stats = Stats()
+        self.suppress = []
+
+    def log(self, msg):
+        self.out(f"  {msg}")
+
+    def _seen(self, message_id):
+        return self.conn.execute("SELECT 1 FROM events WHERE gmail_message_id=?",
+                                 (message_id,)).fetchone() is not None
+
+    def _event(self, lead_id, type_, at, message_id=None, **detail):
+        self.conn.execute(
+            "INSERT INTO events(lead_id, type, at, detail, gmail_message_id) VALUES (?,?,?,?,?)",
+            (lead_id, type_, at, json.dumps(detail), message_id))
+
+    def _move(self, lead, new, at, note):
+        S.transition(self.conn, lead["id"], new, at=at, note=note)
+        self.stats.state_changes += 1
+        self.log(f"state    {lead['company']}: {lead['state']} -> {new}")
+
+    def _lead(self, lead_id):
+        return self.conn.execute(
+            "SELECT l.*, c.email FROM leads l LEFT JOIN contacts c ON c.id=l.contact_id WHERE l.id=?",
+            (lead_id,)).fetchone()
+
+    def _is_own(self, msg):
+        return "SENT" in msg.get("labelIds", []) or sender(msg) == self.address
+
+    # 1. thread ids
+    def resolve_threads(self):
+        terminal = tuple(S.TERMINAL)
+        leads = self.conn.execute(
+            f"""SELECT l.*, c.email FROM leads l JOIN contacts c ON c.id = l.contact_id
+                WHERE l.mailbox=? AND l.gmail_thread_id IS NULL
+                  AND l.state NOT IN ({','.join('?' * len(terminal))}) ORDER BY l.id""",
+            (self.mailbox, *terminal)).fetchall()
+        for lead in leads:
+            ref = lead["thread_ref"] or ""
+            if ref.isdigit():
+                hx = thread_hex(ref)
+                if self.gmail.get_thread(hx, format="minimal"):
+                    self._set_thread(lead, hx, f"{ref} -> {hx} (confirmed)")
+                    continue
+                self.log(f"thread   {lead['company']}: {ref} -> {hx} not found; searching")
+            query = f"in:sent to:{lead['email']}"
+            if lead["origin"] == "cold":
+                sent_on = self.conn.execute(
+                    "SELECT min(at) FROM events WHERE lead_id=? AND type='sent'", (lead["id"],)
+                ).fetchone()[0] or lead["last_activity_at"]
+                if sent_on:
+                    d = date.fromisoformat(sent_on[:10])
+                    query += (f" after:{d - timedelta(days=1):%Y/%m/%d}"
+                              f" before:{d + timedelta(days=2):%Y/%m/%d}")
+            threads = list(dict.fromkeys(m["threadId"] for m in self.gmail.list_messages(query)))
+            if len(threads) == 1:
+                self._set_thread(lead, threads[0], f"found by search ({query})")
+            else:
+                self.stats.unresolved += 1
+                self.log(f"UNRESOLVED {lead['company']}: {len(threads)} threads match `{query}`")
+
+    def _set_thread(self, lead, thread_id, how):
+        self.conn.execute("UPDATE leads SET gmail_thread_id=? WHERE id=?", (thread_id, lead["id"]))
+        self.stats.resolved += 1
+        self.log(f"thread   {lead['company']}: {how}")
+
+    # 2. bounces
+    def bounces(self):
+        query = f"from:(mailer-daemon OR postmaster) after:{self.since:%Y/%m/%d}"
+        for ref in self.gmail.list_messages(query):
+            if self._seen(ref["id"]):
+                continue
+            msg = self.gmail.get_message(ref["id"], format="full")
+            at = msg_time(msg).isoformat(timespec="seconds")
+            addrs = failed_recipients(msg)
+            matched = False
+            msg_id = ref["id"]   # the UNIQUE id goes on the first event only
+            for addr in addrs:
+                rows = self.conn.execute(
+                    "SELECT l.id FROM leads l JOIN contacts c ON c.id=l.contact_id WHERE c.email=?",
+                    (addr,)).fetchall()
+                for r in rows:
+                    matched = True
+                    lead = self._lead(r["id"])
+                    if addr not in self.suppress:
+                        self.suppress.append(addr)
+                    if lead["state"] == S.BOUNCED:
+                        self.log(f"bounce   {lead['company']} <{addr}>: already bounced")
+                        continue
+                    self.stats.bounces += 1
+                    self.log(f"bounce   {lead['company']} <{addr}> ({at[:10]})")
+                    if S.can_transition(lead["state"], S.BOUNCED):
+                        self._move(lead, S.BOUNCED, at, f"bounce detected for {addr}")
+                    else:
+                        self.log(f"         state {lead['state']} kept (bounced not allowed from it)")
+                    self._event(lead["id"], "bounce", at, msg_id, address=addr,
+                                subject=headers(msg).get("subject"), mailbox=self.mailbox)
+                    msg_id = None
+            if addrs and not matched:
+                self.log(f"bounce   ignored: {', '.join(addrs)} is not a lead contact")
+            elif not addrs:
+                self.log(f"bounce   ignored: could not find the failed address in message {ref['id']}")
+
+    # 3. replies
+    def replies(self):
+        terminal = tuple(S.TERMINAL)
+        leads = self.conn.execute(
+            f"""SELECT l.*, c.email FROM leads l LEFT JOIN contacts c ON c.id = l.contact_id
+                WHERE l.mailbox=? AND l.gmail_thread_id IS NOT NULL
+                  AND l.state NOT IN ({','.join('?' * len(terminal))}) ORDER BY l.id""",
+            (self.mailbox, *terminal)).fetchall()
+        since_dt = datetime.combine(self.since, datetime.min.time())
+        for lead in leads:
+            thread = self.gmail.get_thread(lead["gmail_thread_id"], format="metadata")
+            if not thread:
+                self.log(f"thread   {lead['company']}: {lead['gmail_thread_id']} no longer exists")
+                continue
+            msgs = sorted(thread.get("messages", []), key=lambda m: int(m["internalDate"]))
+            last_event = self.conn.execute(
+                "SELECT max(at) FROM events WHERE lead_id=? AND type != 'note'", (lead["id"],)).fetchone()[0]
+            cutoffs = [c for c in (_parse_ts(last_event), _parse_ts(lead["last_activity_at"]), since_dt) if c]
+            cutoff = max(cutoffs)
+            latest_reply = None
+            for m in msgs:
+                if self._is_own(m) or DAEMON_RE.search(sender(m)) or self._seen(m["id"]):
+                    continue
+                t = msg_time(m)
+                if t < cutoff:
+                    continue
+                h = headers(m)
+                at = t.isoformat(timespec="seconds")
+                detail = {"from": h.get("from"), "subject": h.get("subject"),
+                          "snippet": m.get("snippet", ""), "mailbox": self.mailbox}
+                if is_auto_reply(m):
+                    self.stats.auto_replies += 1
+                    self.log(f"auto     {lead['company']}: {h.get('subject', '')!r} ({at[:10]})")
+                    self._event(lead["id"], "auto_reply", at, m["id"], **detail)
+                    continue
+                label = self._classify(m) if self.classify else None
+                if label:
+                    detail["label"] = label
+                self.stats.replies += 1
+                self.log(f"reply    {lead['company']}: from {sender(m)} {h.get('subject', '')!r} ({at[:10]})"
+                         + (f" [{label}]" if label else ""))
+                self._event(lead["id"], "reply", at, m["id"], **detail)
+                latest_reply = (at, label)
+            if latest_reply:
+                self._on_reply(lead, msgs, *latest_reply)
+
+    def _classify(self, m):
+        try:
+            try:
+                full = self.gmail.get_message(m["id"], format="full")
+            except Exception:
+                full = m   # fall back to the metadata copy (subject + snippet)
+            text = f"Subject: {headers(full).get('subject', '')}\n\n{body_text(full) or m.get('snippet', '')}"
+            return self.classify(text)
+        except Exception as e:   # never let classification fail the sync
+            self.log(f"! classify skipped ({type(e).__name__})")
+            return None
+
+    def _on_reply(self, lead, msgs, at, label):
+        lead = self._lead(lead["id"])
+        state = lead["state"]
+        if state in S.SENT_TYPE:
+            self._move(lead, S.REPLIED, at, "reply detected")
+        elif state in WARM_TO_YOUR_MOVE:
+            if self._is_own(msgs[-1]):
+                self.log(f"         {lead['company']}: you already answered in-thread; state kept")
+                return
+            self._move(lead, S.YOUR_MOVE, at, "reply detected")
+        self.conn.execute("UPDATE leads SET next_action_at=?, last_activity_at=? WHERE id=?",
+                          (self.today.isoformat(), at[:10], lead["id"]))
+        self.log(f"         {lead['company']}: next action {self.today.isoformat()}")
+        target = LABEL_STATE.get(label)
+        if target:
+            lead = self._lead(lead["id"])
+            if S.can_transition(lead["state"], target):
+                self._move(lead, target, at, f"classified as {label}")
+
+    def run(self):
+        mode = "APPLY" if self.apply else "DRY RUN (nothing is written; use --apply)"
+        self.out(f"[{self.mailbox}] {self.address} since {self.since.isoformat()}: {mode}")
+        self.conn.execute("BEGIN")
+        try:
+            self.resolve_threads()
+            self.bounces()
+            self.replies()
+            self.conn.execute(
+                "INSERT INTO mailboxes(name, address, last_sync_at) VALUES (?,?,?) "
+                "ON CONFLICT(name) DO UPDATE SET last_sync_at=excluded.last_sync_at",
+                (self.mailbox, self.address, datetime.now().isoformat(timespec="seconds")))
+        except BaseException:
+            self.conn.rollback()
+            raise
+        if self.apply:
+            self.conn.commit()
+            for addr in self.suppress:
+                importers._add_suppression(self.bounced_path, addr)
+        else:
+            self.conn.rollback()
+            if self.suppress:
+                self.log(f"would add to {self.bounced_path}: {', '.join(self.suppress)}")
+        self.out(f"[{self.mailbox}] {self.stats.line()}")
+        return self.stats
+
+
+def sync_mailbox(conn, gmail, mailbox, **kw):
+    return MailboxSync(conn, gmail, mailbox, **kw).run()

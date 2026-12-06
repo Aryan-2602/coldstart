@@ -1,10 +1,31 @@
-"""SQLite connection and schema setup (stdlib sqlite3, no ORM)."""
+"""SQLite connection, schema setup and versioned migrations (stdlib sqlite3, no ORM).
+
+schema.sql is the full current schema and is applied as-is to a fresh DB. An existing DB
+is upgraded step by step with MIGRATIONS, tracked in PRAGMA user_version.
+"""
 import os
 import sqlite3
 from pathlib import Path
 
 DEFAULT_DB = "data/coldstart.db"
 SCHEMA = Path(__file__).with_name("schema.sql")
+
+
+def _v2_gmail(conn):
+    """Component 3: mailboxes table, Gmail thread ids on leads, message ids on events."""
+    conn.execute("ALTER TABLE leads ADD COLUMN gmail_thread_id TEXT")
+    conn.execute("ALTER TABLE events ADD COLUMN gmail_message_id TEXT")
+    # ALTER TABLE can't add a UNIQUE column; a unique index enforces the same thing
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_gmail_message_id "
+                 "ON events(gmail_message_id)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS mailboxes (
+        name TEXT PRIMARY KEY CHECK (name IN ('personal', 'usc')),
+        address TEXT, last_sync_at TEXT, history_id TEXT)""")
+
+
+# version -> migration that brings the DB from version-1 to version
+MIGRATIONS = {2: _v2_gmail}
+LATEST = max(MIGRATIONS)
 
 
 def db_path():
@@ -21,6 +42,21 @@ def connect(path=None):
     return conn
 
 
+def schema_version(conn):
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
 def init_db(conn):
-    conn.executescript(SCHEMA.read_text())
+    has_leads = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='leads'").fetchone()
+    if not has_leads:
+        conn.executescript(SCHEMA.read_text())
+        conn.execute(f"PRAGMA user_version = {LATEST}")
+        return conn
+    version = schema_version(conn) or 1   # component 2 DBs predate user_version
+    for v in range(version + 1, LATEST + 1):
+        with conn:
+            MIGRATIONS[v](conn)
+            conn.execute(f"PRAGMA user_version = {v}")
+    conn.executescript(SCHEMA.read_text())  # idempotent: picks up new indexes/triggers
     return conn

@@ -1,0 +1,267 @@
+{
+ "threads": {
+  "t-cold": {
+   "id": "t-cold",
+   "messages": [
+    {
+     "id": "c1",
+     "threadId": "t-cold",
+     "labelIds": [
+      "SENT"
+     ],
+     "snippet": "",
+     "internalDate": "1795626000000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Aryan <me@example.com>"
+       },
+       {
+        "name": "To",
+        "value": "one@coldco.dev"
+       },
+       {
+        "name": "Subject",
+        "value": "USC MS grad"
+       }
+      ],
+      "body": {
+       "size": 0,
+       "data": ""
+      }
+     }
+    },
+    {
+     "id": "c-dsn",
+     "threadId": "t-cold",
+     "labelIds": [
+      "INBOX"
+     ],
+     "snippet": "Address not found",
+     "internalDate": "1795629900000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Mail Delivery Subsystem <mailer-daemon@googlemail.com>"
+       },
+       {
+        "name": "To",
+        "value": "me@example.com"
+       },
+       {
+        "name": "Subject",
+        "value": "Delivery Status Notification (Failure)"
+       },
+       {
+        "name": "X-Failed-Recipients",
+        "value": "one@coldco.dev"
+       }
+      ],
+      "body": {
+       "size": 17,
+       "data": "QWRkcmVzcyBub3QgZm91bmQ"
+      }
+     }
+    },
+    {
+     "id": "c2",
+     "threadId": "t-cold",
+     "labelIds": [
+      "INBOX"
+     ],
+     "snippet": "Thanks Aryan, are you free for a call Tuesday?",
+     "internalDate": "1795883400000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Jo Founder <one@coldco.dev>"
+       },
+       {
+        "name": "To",
+        "value": "me@example.com"
+       },
+       {
+        "name": "Subject",
+        "value": "Re: USC MS grad"
+       }
+      ],
+      "body": {
+       "size": 46,
+       "data": "VGhhbmtzIEFyeWFuLCBhcmUgeW91IGZyZWUgZm9yIGEgY2FsbCBUdWVzZGF5Pw"
+      }
+     }
+    }
+   ]
+  },
+  "t-warm": {
+   "id": "t-warm",
+   "messages": [
+    {
+     "id": "w0",
+     "threadId": "t-warm",
+     "labelIds": [
+      "INBOX"
+     ],
+     "snippet": "old message before last activity",
+     "internalDate": "1794322800000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Rec <rec@warmco.dev>"
+       },
+       {
+        "name": "To",
+        "value": "me@example.com"
+       },
+       {
+        "name": "Subject",
+        "value": "Role"
+       }
+      ],
+      "body": {
+       "size": 32,
+       "data": "b2xkIG1lc3NhZ2UgYmVmb3JlIGxhc3QgYWN0aXZpdHk"
+      }
+     }
+    },
+    {
+     "id": "w1",
+     "threadId": "t-warm",
+     "labelIds": [
+      "SENT"
+     ],
+     "snippet": "following up",
+     "internalDate": "1795100400000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Aryan <me@example.com>"
+       },
+       {
+        "name": "To",
+        "value": "rec@warmco.dev"
+       },
+       {
+        "name": "Subject",
+        "value": "Re: Role"
+       }
+      ],
+      "body": {
+       "size": 12,
+       "data": "Zm9sbG93aW5nIHVw"
+      }
+     }
+    },
+    {
+     "id": "w2",
+     "threadId": "t-warm",
+     "labelIds": [
+      "INBOX"
+     ],
+     "snippet": "Sure, sending you the next steps.",
+     "internalDate": "1795809600000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Rec <rec@warmco.dev>"
+       },
+       {
+        "name": "To",
+        "value": "me@example.com"
+       },
+       {
+        "name": "Subject",
+        "value": "Re: Role"
+       }
+      ],
+      "body": {
+       "size": 33,
+       "data": "U3VyZSwgc2VuZGluZyB5b3UgdGhlIG5leHQgc3RlcHMu"
+      }
+     }
+    }
+   ]
+  },
+  "t-ooo": {
+   "id": "t-ooo",
+   "messages": [
+    {
+     "id": "o1",
+     "threadId": "t-ooo",
+     "labelIds": [
+      "SENT"
+     ],
+     "snippet": "",
+     "internalDate": "1795100400000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Aryan <me@example.com>"
+       },
+       {
+        "name": "To",
+        "value": "away@oooco.dev"
+       },
+       {
+        "name": "Subject",
+        "value": "Checking in"
+       }
+      ],
+      "body": {
+       "size": 0,
+       "data": ""
+      }
+     }
+    },
+    {
+     "id": "o2",
+     "threadId": "t-ooo",
+     "labelIds": [
+      "INBOX"
+     ],
+     "snippet": "I am traveling until Nov 23",
+     "internalDate": "1795100460000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Away <away@oooco.dev>"
+       },
+       {
+        "name": "To",
+        "value": "me@example.com"
+       },
+       {
+        "name": "Subject",
+        "value": "Out of Office: Checking in"
+       },
+       {
+        "name": "Auto-Submitted",
+        "value": "auto-replied"
+       }
+      ],
+      "body": {
+       "size": 27,
+       "data": "SSBhbSB0cmF2ZWxpbmcgdW50aWwgTm92IDIz"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

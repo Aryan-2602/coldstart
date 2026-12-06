@@ -8,6 +8,7 @@ dependencies = []
 [project.optional-dependencies]
 dns = ["dnspython>=2.4"]
 dev = ["pytest>=8"]
+gmail = ["google-api-python-client>=2.100", "google-auth-oauthlib>=1.2"]
 
 [project.scripts]
 coldstart = "coldstart.cli:main"

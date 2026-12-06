@@ -91,16 +91,24 @@ def _apply(conn, lead, new, at, note, extra):
     detail = {"from": lead["state"], "to": new, **extra}
     if note:
         detail["note"] = note
+    # Inside a caller's open transaction (e.g. a mailbox sync), join it and let the caller
+    # commit or roll back; otherwise this transition is its own transaction.
+    own_txn = not conn.in_transaction
+    if own_txn:
+        conn.execute("BEGIN")
     try:
-        with conn:
-            conn.execute(
-                "UPDATE leads SET state=?, next_action_at=?, updated_at=? WHERE id=?",
-                (new, next_at, _now(), lead["id"]))
-            conn.execute(
-                "INSERT INTO events(lead_id, type, at, detail) VALUES (?, 'state_change', ?, ?)",
-                (lead["id"], at_s, json.dumps(detail)))
+        conn.execute(
+            "UPDATE leads SET state=?, next_action_at=?, updated_at=? WHERE id=?",
+            (new, next_at, _now(), lead["id"]))
+        conn.execute(
+            "INSERT INTO events(lead_id, type, at, detail) VALUES (?, 'state_change', ?, ?)",
+            (lead["id"], at_s, json.dumps(detail)))
     except sqlite3.IntegrityError as e:   # the trigger is the backstop
+        if own_txn:
+            conn.rollback()
         raise IllegalTransition(str(e)) from e
+    if own_txn:
+        conn.commit()
 
 
 def transition(conn, lead_id, new, *, at=None, note=None):
