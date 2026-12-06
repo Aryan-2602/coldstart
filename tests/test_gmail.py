@@ -158,6 +158,14 @@ def test_warm_reply_becomes_your_move(conn, tmp_path):
     assert [e["gmail_message_id"] for e in events(conn, lid, "reply")] == ["w2"]   # w0 predates last activity
 
 
+def test_tracker_date_covers_that_whole_day(conn, tmp_path):
+    # last activity Nov 27 (date only, from the tracker): the Nov 27 reply is already known
+    lid = add_lead(conn, "WarmCo", "rec@warmco.dev", "awaiting_reply", origin="warm",
+                   gmail_thread_id="t-warm", last_activity="2026-11-27")
+    st = run(conn, FakeGmail("replies"), tmp_path)
+    assert lead(conn, lid)["state"] == "awaiting_reply" and st.replies == 0
+
+
 def test_out_of_office_is_auto_reply_only(conn, tmp_path):
     lid = add_lead(conn, "OooCo", "away@oooco.dev", "sent", gmail_thread_id="t-ooo", sent_on="2026-11-19")
     st = run(conn, FakeGmail("replies"), tmp_path)

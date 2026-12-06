@@ -293,7 +293,12 @@ class MailboxSync:
             msgs = sorted(thread.get("messages", []), key=lambda m: int(m["internalDate"]))
             last_event = self.conn.execute(
                 "SELECT max(at) FROM events WHERE lead_id=? AND type != 'note'", (lead["id"],)).fetchone()[0]
-            cutoffs = [c for c in (_parse_ts(last_event), _parse_ts(lead["last_activity_at"]), since_dt) if c]
+            # A date-only last_activity_at comes from the hand-kept tracker and means "seen through
+            # the end of that day"; event times (e.g. the day a cold email went out) start the day.
+            seen = _parse_ts(lead["last_activity_at"])
+            if seen and len(lead["last_activity_at"]) == 10:
+                seen += timedelta(days=1)
+            cutoffs = [c for c in (_parse_ts(last_event), seen, since_dt) if c]
             cutoff = max(cutoffs)
             latest_reply = None
             for m in msgs:
@@ -345,7 +350,7 @@ class MailboxSync:
                 return
             self._move(lead, S.YOUR_MOVE, at, "reply detected")
         self.conn.execute("UPDATE leads SET next_action_at=?, last_activity_at=? WHERE id=?",
-                          (self.today.isoformat(), at[:10], lead["id"]))
+                          (self.today.isoformat(), at, lead["id"]))
         self.log(f"         {lead['company']}: next action {self.today.isoformat()}")
         target = LABEL_STATE.get(label)
         if target:
