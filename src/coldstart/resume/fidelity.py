@@ -5,6 +5,9 @@ Compared with pdfplumber, tolerance TOL = 0.5pt:
   - content edges: left, top and right (the leftmost / topmost / rightmost ink: characters, rules,
     rectangles). The bottom edge moves with the amount of content, so a tailored resume only needs
     its bottom inside the original's; render-base (strict=True) requires all four to be equal.
+    The left edge likewise follows content when the original itself is uneven (one bullet sitting
+    3pt left of the others): a tailored resume that leaves that bullet out may have its left edge at
+    another line start the original has, never left of the original's and never anywhere new.
   - fonts and sizes: every (font, size) pair used must be one the original uses, and the set of
     font names must be the same (strict: the set of pairs is the same). Subset prefixes
     ("ABCDEF+TimesNewRomanPSMT") are ignored: Google picks new ones on every export.
@@ -28,6 +31,7 @@ class Profile:
     bottom: float
     fonts: set = field(default_factory=set)            # {(font, size)}
     pitch: float = 0.0
+    line_starts: set = field(default_factory=set)      # x0 of each text line
 
     @property
     def font_names(self):
@@ -59,11 +63,16 @@ def profile(pdf):
             if not lines or t - lines[-1] > 1.0:
                 lines.append(t)
         gaps = [b - a for a, b in zip(lines, lines[1:])]
+        starts = {}
+        for c in chars:
+            k = round(c["top"])
+            starts[k] = min(starts.get(k, c["x0"]), c["x0"])
         return Profile(width=float(page.width), height=float(page.height), pages=len(doc.pages),
                        left=min(i[0] for i in ink), top=min(i[1] for i in ink),
                        right=max(i[2] for i in ink), bottom=max(i[3] for i in ink),
                        fonts={(_font(c["fontname"]), round(float(c["size"]), 2)) for c in chars},
-                       pitch=statistics.median(gaps) if gaps else 0.0)
+                       pitch=statistics.median(gaps) if gaps else 0.0,
+                       line_starts={round(x, 1) for x in starts.values()})
 
 
 def compare(original, rendered, *, strict=False):
@@ -76,7 +85,10 @@ def compare(original, rendered, *, strict=False):
 
     eq("page width", o.width, r.width)
     eq("page height", o.height, r.height)
-    eq("left edge", o.left, r.left)
+    if strict or abs(o.left - r.left) <= TOL:
+        eq("left edge", o.left, r.left)
+    elif r.left < o.left or not any(abs(r.left - x) <= TOL for x in o.line_starts):
+        out.append(f"left edge: {r.left:.2f} vs original {o.left:.2f} (and no line in the original starts there)")
     eq("top edge", o.top, r.top)
     eq("right edge", o.right, r.right)
     if strict:

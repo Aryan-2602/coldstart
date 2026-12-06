@@ -227,7 +227,7 @@ def test_prompt_lists_candidates_with_evidence_and_line_budgets(rcfg):
     _, user = T.tailor_prompt(rcfg, bank, {"company": "Acme", "title": None}, JD, cands=SK.candidates(bank, kept))
     block = user.split("CANDIDATE SKILLS")[1]
     assert "- Pinecone  [source: evidence]  evidence: edumate-b1" in block
-    assert "Languages: (original line, which must still fit on ONE line: 10 characters) Python, Go" in block
+    assert "Languages: (original line, 21 characters with its label;" in block and ") Python, Go" in block
     assert "- Go " not in block
 
 
@@ -277,3 +277,23 @@ def test_skill_line_wraps_reads_the_pdf(tmp_path):
                                     f"*Languages:* {', '.join(short)}\n\n*Machine Learning:* {', '.join(long)}\n")
     pdf = typst.compile(str(tmp_path / "s.typ"))
     assert G.skill_line_wraps(pdf, {"Languages": short, "Machine Learning": long}) == ["Machine Learning"]
+
+
+def test_a_line_far_longer_than_the_original_goes_back_to_the_llm(rcfg):
+    bank, kept, _ = evidence()
+    many = BASE + [item(n, "Machine Learning", "evidence") for n in ("QLoRA", "PPO")] + \
+        [item("PyTorch", "Machine Learning")]
+    (v, _), _, _ = check(rcfg, many, bank, kept)
+    assert rules(v) == ["skills_line_too_long"] and "Machine Learning" in str(v[0])
+
+
+def test_left_edge_may_follow_content_only_to_an_original_line_start():
+    from coldstart.resume import fidelity as F
+    o = F.Profile(612, 792, 1, 32.2, 30, 576, 760, {("Times", 10.0)}, 12.0, {32.2, 35.2, 36.0})
+
+    def r(left):
+        return F.Profile(612, 792, 1, left, 30, 576, 700, {("Times", 10.0)}, 12.0, {left})
+
+    assert F.compare(o, r(35.2)) == []                       # the uneven bullet was left out
+    assert F.compare(o, r(35.2), strict=True) != []
+    assert F.compare(o, r(33.7)) != [] and F.compare(o, r(31.0)) != []

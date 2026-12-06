@@ -63,6 +63,7 @@ EVIDENCE_SYSTEM = """You list the technical skills Aryan's resume bullets NAME. 
   platforms and cloud services go wherever the original skills list puts similar ones.
 List every such skill, including ones already in the skills list."""
 
+LINE_SLACK = 1.15      # a line clearly longer than this x the original's characters can't fit: the LLM re-chooses
 RENAME_STOP = {"and", "of", "the", "for", "with", "in", "on", "a", "to"}
 
 
@@ -239,14 +240,25 @@ def candidates_block(bank, cands):
     lines = []
     orig = original_lines(bank)
     for cat in categories(bank):
-        lines.append(f"{cat}: (original line, which must still fit on ONE line: {len(', '.join(orig[cat]))} "
-                     f"characters) {', '.join(orig[cat])}")
+        lines.append(f"{cat}: (original line, {len(line_text(cat, orig[cat]))} characters with its label; the "
+                     f"new line must fit on ONE line: at most about {line_budgets(bank)[cat]}) {', '.join(orig[cat])}")
         for c in cands:
             if c.category != cat:
                 continue
             ev = f"  evidence: {', '.join(c.bullets)}" if c.bullets else ""
             lines.append(f"  - {c.name}  [source: {c.source}]{ev}")
     return "\n".join(lines)
+
+
+def line_text(cat, names):
+    return f"{cat}: " + ", ".join(names)
+
+
+def line_budgets(bank):
+    """category -> characters a line may have: the original's longest skills line (label included)
+    fits on one line, and every line has the same width."""
+    lens = {c: len(line_text(c, ns)) for c, ns in original_lines(bank).items()}
+    return {c: max(lens.values()) for c in lens}
 
 
 def original_lines(bank):
@@ -332,10 +344,15 @@ def resolve(bank, cands, items, *, job_text="", missing=(), vocab=()):
         if base.source == "evidence":
             entry["evidence"] = list(base.bullets)
         section[cat].append(entry)
+    budget = line_budgets(bank)
     for cat in cats:
         if not section[cat]:
             out.append(Violation("empty_skill_category", f"{cat}: keep at least one skill on this line"))
         section[cat] = order_by_job(section[cat], job_text)
+        n = len(line_text(cat, [e["name"] for e in section[cat]]))
+        if n > LINE_SLACK * budget[cat]:
+            out.append(Violation("skills_line_too_long", f"{cat}: {n} characters, the longest original line is "
+                                 f"{budget[cat]}; it must fit on ONE line: remove the least relevant skills"))
     return out, section
 
 
