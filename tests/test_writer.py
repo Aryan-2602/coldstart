@@ -706,3 +706,73 @@ def test_compose_redo_supersedes_old_approved_drafts(tmp_path, monkeypatch, caps
     c = db.connect(str(tmp_path / "cli.db"))
     statuses = [r[0] for r in c.execute("SELECT status FROM drafts ORDER BY id")]
     assert statuses[0] == "superseded" and statuses[1:] == ["rejected"] * 3
+
+
+# ---- transient API errors (503 / 429) never spend a rewrite ---------------
+
+def overloaded():
+    return genai_errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE",
+                                                    "message": "This model is currently experiencing high demand."}})
+
+
+def test_transient_writer_error_is_retried_inside_the_attempt(conn, cfg):
+    lead = add_verified(conn)
+    writer, sleeps = FakeLLM(overloaded(), overloaded(), GOOD), []
+    r = write.write_lead(conn, cfg, lead, writer, FakeLLM(PASS), sleep=sleeps.append)
+    assert r.approved and len(r.attempts) == 1 and r.attempts[0].number == 1    # no rewrite spent
+    assert len(writer.calls) == 3 and sleeps == [2.0, 4.0]                       # exponential backoff
+
+
+def test_persistent_transient_error_stores_error_and_moves_on(conn, cfg):
+    lead = add_verified(conn)
+    writer = FakeLLM(overloaded())
+    r = write.write_lead(conn, cfg, lead, writer, FakeLLM(PASS), sleep=lambda s: None)   # no ComposeAborted
+    assert [a.status for a in r.attempts] == ["error"] and len(writer.calls) == 4
+    assert r.final.violations[0].rule == "writer_unavailable"
+    assert [x["id"] for x in write.leads_to_write(conn)] == [lead["id"]]                 # retried next run
+
+
+def test_judge_rate_limit_is_retried_then_stored_as_error(conn, cfg):
+    lead = add_verified(conn)
+    judge = FakeLLM(client_error(429, "RESOURCE_EXHAUSTED", "quota"))
+    writer = FakeLLM(GOOD)
+    r = write.write_lead(conn, cfg, lead, writer, judge, sleep=lambda s: None)
+    assert [a.status for a in r.attempts] == ["error"] and len(writer.calls) == 1 and len(judge.calls) == 4
+    d = conn.execute("SELECT status, body, judge_json FROM drafts").fetchone()
+    assert d["status"] == "error" and d["body"] and "judge_unavailable" in d["judge_json"]
+
+
+def test_cli_compose_continues_past_a_transient_error(tmp_path, monkeypatch, capsys):
+    (tmp_path / "r.pdf").write_bytes(b"x")
+    (tmp_path / "outreach.toml").write_text(CFG_TOML.format(resume=tmp_path / "r.pdf"))
+    monkeypatch.setenv("COLDSTART_CONFIG", str(tmp_path / "outreach.toml"))
+    monkeypatch.setenv("COLDSTART_DB", str(tmp_path / "cli.db"))
+    c = db.init_db(db.connect(str(tmp_path / "cli.db")))
+    add_verified(c, company="Acme", addr="a@acme.dev")
+    add_verified(c, company="Beta", addr="b@beta.dev")
+    c.close()
+    calls = {"n": 0}
+
+    def flaky(system, user):     # every call for lead 1 is overloaded; lead 2 gets content failures
+        calls["n"] += 1
+        if "COMPANY: Acme" in user:
+            raise overloaded()
+        raise ValueError("bad json")
+    monkeypatch.setattr(llm_mod, "from_config", lambda cfg: FakeLLM(flaky))
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    assert cli.main(["compose", "--all-verified"]) == 0
+    out = capsys.readouterr().out
+    assert "lead #1 left for the next run" in out and "0 approved, 1 rejected, 1 error" in out
+    c = db.connect(str(tmp_path / "cli.db"))
+    assert [tuple(r) for r in c.execute("SELECT lead_id, status FROM drafts ORDER BY id")] == \
+        [(1, "error"), (2, "rejected"), (2, "rejected"), (2, "rejected")]
+
+
+def test_judge_rubric_states_the_honest_shape_and_vc_expectations():
+    rec, vc = critic.judge_system("recruiter"), critic.judge_system("vc")
+    for text in (rec, vc):
+        assert "Two separate sentences side by side are NOT an invented reason" in text
+        assert 'HONEST (required shape): "Distyl delivers production AI systems' in text
+    assert "Naming specific portfolio companies is NOT expected" in vc
+    assert "Quoting the fund's own description of its focus is REQUIRED" in vc
+    assert "portfolio companies is NOT expected" not in rec

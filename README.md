@@ -130,7 +130,9 @@ Resume attached. Thanks, Aryan                  <- code: closing
 4. **Rewrite.** Only content failures (rules, grounding, judge scores) are rewritten. An API error that a
    rewrite can't fix (model not found, bad or unauthorized key, invalid request) stops the whole compose
    run at once, is stored as an `error` draft rather than `rejected`, and names the variable to fix
-   (`GEMINI_MODEL` or `GEMINI_API_KEY`). The violations go back to the writer verbatim, up to two rewrites. Every attempt is stored in the
+   (`GEMINI_MODEL` or `GEMINI_API_KEY`). Temporary failures (503, 429, network) are retried with backoff
+   inside the same attempt; if they persist, that lead's draft is stored as `error` and the run moves on.
+   The violations go back to the writer verbatim, up to two rewrites. Every attempt is stored in the
    outbox (`coldstart outbox show <id>` shows each check). A draft that still fails is `rejected` and is never sent.
 5. **Send.** `send-new` re-checks before each email: deliverability (≥ 2 bounces in 3 days caps the day at 10),
    daily and per-run caps, Gmail sent mail and the DB for duplicates (dot-insensitive), company cooldown, and the

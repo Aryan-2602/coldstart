@@ -11,7 +11,7 @@ from datetime import datetime
 from ..style.lint import Violation
 from . import critic
 from .assemble import assemble, middle_budget
-from .llm import LLMConfigError
+from .llm import LLMConfigError, LLMTransientError, RetryingLLM
 
 WRITER_SCHEMA = {
     "type": "object",
@@ -140,17 +140,20 @@ class ComposeAborted(Exception):
         self.error, self.result = error, result
 
 
-def write_lead(conn, cfg, lead, writer, judge=None, *, store=True):
+def write_lead(conn, cfg, lead, writer, judge=None, *, store=True, sleep=None):
     """Run the write/critique loop for one lead (a row with lead + contact columns).
 
     Content failures (rules, grounding, judge scores, unparseable output) are fed back for up to
     llm.max_rewrites rewrites. A non-retryable API error (LLMConfigError) from the writer or judge
-    is stored as an `error` draft and raises ComposeAborted at once: no rewrite is spent on it."""
-    judge = judge or writer
+    is stored as an `error` draft and raises ComposeAborted at once: no rewrite is spent on it.
+    Transient errors (5xx, 429, network) are retried with backoff inside the call; if they persist,
+    the draft is stored as `error` and this lead ends there (the run carries on)."""
+    judge = RetryingLLM(judge or writer, sleep=sleep)
+    writer = RetryingLLM(writer, sleep=sleep)
     attempts, feedback = [], None
     for n in range(1, 2 + cfg["llm"]["max_rewrites"]):
         system, user = writer_prompt(cfg, lead, feedback)
-        fatal = None
+        fatal = transient = None
         try:
             out = writer.complete_json(system, user, WRITER_SCHEMA)
             if not isinstance(out.get("middle"), str) or not isinstance(out.get("subject"), str):
@@ -158,6 +161,9 @@ def write_lead(conn, cfg, lead, writer, judge=None, *, store=True):
         except LLMConfigError as e:
             fatal = e
             a = Attempt(n, "error", verdict=critic.Verdict(rules=[Violation("writer_api_error", str(e))]))
+        except LLMTransientError as e:
+            transient = e
+            a = Attempt(n, "error", verdict=critic.Verdict(rules=[Violation("writer_unavailable", str(e))]))
         except Exception as e:
             a = Attempt(n, "rejected", verdict=critic.Verdict(
                 rules=[Violation("writer_failed", f"{type(e).__name__}: {e}")]))
@@ -166,16 +172,23 @@ def write_lead(conn, cfg, lead, writer, judge=None, *, store=True):
             try:
                 verdict = critic.critique(cfg, lead, email, out, judge)
                 status = "approved" if verdict.passed else "rejected"
-            except LLMConfigError as e:
-                fatal, status = e, "error"
+            except (LLMConfigError, LLMTransientError) as e:
+                status = "error"
+                if isinstance(e, LLMConfigError):
+                    fatal = e
+                else:
+                    transient = e
                 verdict = getattr(e, "verdict", None) or critic.Verdict()
-                verdict.judge_violations = [Violation("judge_api_error", str(e))]
+                rule = "judge_api_error" if fatal else "judge_unavailable"
+                verdict.judge_violations = [Violation(rule, str(e))]
             a = Attempt(n, status, email.subject, email.body, email.middle, email.link_choice, out, verdict)
         if store:
             a.draft_id = _store(conn, lead["id"], a)
         attempts.append(a)
         if fatal:
             raise ComposeAborted(fatal, Result(lead["id"], attempts))
+        if transient:   # retries already spent inside the call; a rewrite wouldn't help
+            break
         if a.status == "approved":
             break
         feedback = (a.output, [str(x) for x in a.violations])

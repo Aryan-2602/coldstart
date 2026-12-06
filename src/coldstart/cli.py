@@ -342,7 +342,7 @@ def cmd_compose(a, conn):
         return 2
     if not leads:
         print("nothing to write: no verified cold leads without a draft")
-    approved = 0
+    approved = errored = 0
     for lead in leads:
         print(f"== lead #{lead['id']} {lead['company']} <{lead['email']}> ({lead['recipient_kind']})"
               + ("  [dry run: drafts not stored]" if a.dry_run else ""))
@@ -361,8 +361,11 @@ def cmd_compose(a, conn):
         for att in result.attempts:
             _print_attempt(att)
         approved += result.approved
+        if result.final.status == "error":
+            errored += 1
+            print(f"  ! API unavailable after retries; lead #{lead['id']} left for the next run")
         print()
-    print(f"{approved} approved, {len(leads) - approved} rejected")
+    print(f"{approved} approved, {len(leads) - approved - errored} rejected, {errored} error")
     return 0
 
 

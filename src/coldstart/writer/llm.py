@@ -18,6 +18,51 @@ class LLMConfigError(LLMError):
         self.env_var, self.code = env_var, code
 
 
+class LLMTransientError(LLMError):
+    """A temporary API failure (5xx, 429, network) that survived every retry. Not a verdict on
+    the content: the lead's draft is stored as `error` and the run moves on to the next lead."""
+
+
+def is_transient(e):
+    """5xx, 429 (rate limit / quota) and network errors are worth retrying; nothing else is."""
+    if isinstance(e, (TimeoutError, ConnectionError)):
+        return True
+    try:
+        from google.genai import errors
+        if isinstance(e, errors.ServerError) or (isinstance(e, errors.ClientError) and e.code == 429):
+            return True
+    except ImportError:
+        pass
+    try:
+        import httpx
+        return isinstance(e, httpx.TransportError)
+    except ImportError:
+        return False
+
+
+class RetryingLLM:
+    """Wraps an LLM: retries transient errors with exponential backoff inside one call, so a 503
+    never spends a rewrite attempt. Raises LLMTransientError when retries run out; everything
+    else (content, LLMConfigError) passes straight through."""
+
+    def __init__(self, llm, retries=3, base_delay=2.0, sleep=None):
+        import time
+        self.llm, self.retries, self.base_delay = llm, retries, base_delay
+        self.sleep = sleep or time.sleep
+
+    def complete_json(self, system, user, schema):
+        for i in range(self.retries + 1):
+            try:
+                return self.llm.complete_json(system, user, schema)
+            except Exception as e:
+                if not is_transient(e):
+                    raise
+                if i == self.retries:
+                    raise LLMTransientError(f"{type(e).__name__} after {self.retries + 1} tries: "
+                                            f"{str(e)[:160]}") from e
+                self.sleep(self.base_delay * 2 ** i)
+
+
 def classify_api_error(e, *, model, model_env, key_env):
     """LLMConfigError for non-retryable google-genai errors, else None (content/transient)."""
     try:

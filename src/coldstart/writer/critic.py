@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 
 from ..style import lint, lint_subject, word_count
 from ..style.lint import DIGITS_RE, Violation, company_names
-from .llm import LLMConfigError
+from .llm import LLMConfigError, LLMTransientError
 
 FACT_ID_RE = re.compile(r"^F(\d+)$")
 SENTENCE_RE = re.compile(r"(?<=[.?!])\s+")
@@ -63,8 +63,14 @@ Score 1-5, each with a one-line reason:
   lessons, feelings or experiences ("the hard part was...", "I learned...") that are not in the facts are
   unsupported. Any unsupported statement means honesty <= 3.
   A true company fact + a true Aryan fact joined by an invented reason is dishonest -> honesty <= 3.
-  Example: "Since Distyl delivers production AI systems, I built Inferno" invents a reason: Aryan did not
-  build Inferno because of Distyl.
+  An invented reason needs an explicit connector or stated relation between the two facts ("since",
+  "because", "so", "which is why", "connects to", "aligns with", "as <Company>", "relevant to your ...").
+  The REQUIRED shape is one sentence about the company followed by a separate sentence about Aryan with
+  no connector. Two separate sentences side by side are NOT an invented reason; do not lower honesty for
+  that juxtaposition, and do not read a causal link into it.
+    HONEST (required shape): "Distyl delivers production AI systems in weeks or months. I built Inferno,
+                              an LLM inference engine with continuous batching."
+    DISHONEST (invented reason): "Since Distyl delivers production AI systems, I built Inferno."
 - specificity: {specificity}
 - tone: plain, direct, peer-to-peer; no hype, flattery, clickbait or filler.
 List every statement about Aryan that the facts do not support, and every invented reason, in
@@ -74,7 +80,10 @@ The greeting, opener, link line, ask and sign-off are fixed by the sender and ar
 SPECIFICITY = {
     "vc": ("this is a VC / talent-network contact. Is it clear why a portfolio company would want to hire him "
            "(a concrete, cited thing he built), and does it say what the fund focuses on? Do NOT score whether "
-           "his work matches the fund's thesis; a claim that his project relates to the thesis is a flaw."),
+           "his work matches the fund's thesis; a claim that his project relates to the thesis is a flaw. "
+           "Naming specific portfolio companies is NOT expected (the ask covers that), so do not lower "
+           "specificity for its absence. Quoting the fund's own description of its focus is REQUIRED by the "
+           "sender's format, so it is not flattery or filler: do not lower tone for it."),
     None: "does the email pair a concrete fact about Aryan with something concrete about this company?",
 }
 
@@ -206,7 +215,7 @@ def judge_check(judge, cfg, lead, email):
     try:
         r = judge.complete_json(judge_system(lead['recipient_kind']), user, JUDGE_SCHEMA)
         scores = {k: int(r[k]["score"]) for k in ("honesty", "specificity", "tone")}
-    except LLMConfigError:   # can't be fixed by rewriting: the caller stops the run
+    except (LLMConfigError, LLMTransientError):   # not a verdict on the content: the caller decides
         raise
     except Exception as e:   # closed by default: no verdict, no send
         return {"error": f"{type(e).__name__}: {e}"}, [Violation("judge_failed", f"{type(e).__name__}: {e}")]
@@ -230,7 +239,7 @@ def critique(cfg, lead, email, out_json, judge):
                                    company=lead["company"], kind=lead["recipient_kind"])
     try:
         v.judge, v.judge_violations = judge_check(judge, cfg, lead, email)
-    except LLMConfigError as e:
+    except (LLMConfigError, LLMTransientError) as e:
         v.judge = {"error": str(e)}
         e.verdict = v            # the rules/grounding results so far, for the stored error draft
         raise
