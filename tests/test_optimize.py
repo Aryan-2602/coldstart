@@ -319,3 +319,12 @@ def test_two_versions_of_one_achievement_never_share_the_page():
                      max_projects=3, skill_lines=2, line_range=(0, 40), in_template=lambda e: e["id"] != "dawn")
     ids = [u.bank_id for u in plan.bullets["acme"]]
     assert ("a5" in ids) != ("a6" in ids)
+
+
+def test_a_long_highly_relevant_bullet_beats_several_short_weak_ones():
+    long_ = Unit = O.Unit
+    blocks = [O.Block("project", "inferno", 1, False, 1, 4, [O.Unit("inferno", "i1", "x", 3, 0.95)]),
+              O.Block("project", "tq", 1, False, 1, 4, [O.Unit("tq", f"t{i}", "x", 1, 0.5) for i in range(3)])]
+    O.value_units(blocks, [], {})
+    plan = O.solve(blocks, skill_lines=0, line_range=(4, 4), max_projects=1)
+    assert plan.projects == ["inferno"]

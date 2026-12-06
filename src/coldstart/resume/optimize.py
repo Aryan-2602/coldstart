@@ -12,7 +12,9 @@ Units, each with a predicted line count (layout.py) and a value:
   - achievements: 1..n one-bullet units
   - everything else (header, education, headings, spacers) is fixed
 
-value(bullet) = the tailor LLM's relevance score (0-1)
+value(bullet) = the tailor LLM's relevance score (0-1) x the lines it fills (the page is a fixed
+                number of lines: this maximises relevance per line, so one long highly relevant
+                bullet isn't traded for several short, weaker ones)
               + 0.05 recency (newest role) + 0.05 if it has a number
               + 0.10 per job keyword it is the best-scored bullet to cover
               - 0.20 if its last line is a widow (< 20% of the line)
@@ -31,7 +33,7 @@ WIDOW_PENALTY = 0.20
 RECENCY = 0.05
 QUANT = 0.05
 KEYWORD = 0.10
-BLOCK_BONUS = 0.30
+BLOCK_BONUS = 0.30            # x the block's own score, for the header line it costs
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
                                        "nov", "dec"], 1)}
 
@@ -109,7 +111,7 @@ def value_units(blocks, keywords, recency_rank):
     kb = keyword_bonus(allu, keywords)
     for b in blocks:
         for u in b.units:
-            u.value = (u.score + (RECENCY * recency_rank.get(b.id, 0.0))
+            u.value = (u.score * u.lines + (RECENCY * recency_rank.get(b.id, 0.0))
                        + (QUANT if B.numbers(u.text) else 0.0) + kb.get(u.bank_id, 0.0)
                        - (WIDOW_PENALTY if u.widow else 0.0))
         b.units.sort(key=lambda u: -u.value)

@@ -225,7 +225,7 @@ gap and never added.
      original's last bottom (755.2pt) + 3pt; the page must be ≥ 97% full.
    - skills: the 1–3 line scheme that frees the most lines without dropping a JD-matching skill
      (merges such as "ML & GenAI" only under labels from your resumes or `skill_labels`/`skill_merges`).
-   - `optimize.py`: a group knapsack over predicted line counts (role blocks, project blocks,
+   - `optimize.py`: a group knapsack over predicted line counts (relevance × lines; role blocks, project blocks,
      achievements; every template role keeps ≥ 1 bullet; ≤ `max_bullets_per_role`; template order, added
      roles placed by date). Value = score + recency + quantified result + JD-keyword coverage − 0.2 for a
      widow (last line < 20%), unless a light rewrite that passes the critic and the judge removes it.
