@@ -12,8 +12,10 @@ from pathlib import Path
 
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
-    "https://www.googleapis.com/auth/gmail.send",   # for component 4; requested now to avoid re-consent
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/gmail.compose",  # drafts.create (follow-up "draft" mode)
 ]
+COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
 MAILBOXES = ("personal", "usc")
 
 
@@ -73,7 +75,8 @@ def load_credentials(mailbox):
     except ImportError:
         raise AuthError('Gmail support is not installed: pip install -e ".[gmail]"')
     try:
-        creds = Credentials.from_authorized_user_file(str(p), SCOPES)
+        # use the scopes the token was granted with: asking for more on refresh would fail
+        creds = Credentials.from_authorized_user_file(str(p))
     except (ValueError, OSError) as e:
         raise AuthError(f"token for {mailbox} is unreadable ({e}): run `coldstart auth {mailbox}`")
     if not creds.valid:
@@ -119,3 +122,9 @@ def authorize(conn, mailbox, out=print):
     out(f"{mailbox}: authorized as {profile['emailAddress']} at "
         f"{datetime.now().isoformat(timespec='seconds')}; token in {token_path(mailbox)}")
     return profile["emailAddress"]
+
+
+def require_scope(creds, scope, mailbox, why):
+    if not creds.has_scopes([scope]):
+        raise AuthError(f"{why} needs the {scope.rsplit('/', 1)[-1]} permission, which the {mailbox} "
+                        f"token doesn't have: run `coldstart auth {mailbox}` to re-consent")

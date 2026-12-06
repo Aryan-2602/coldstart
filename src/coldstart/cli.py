@@ -10,6 +10,9 @@
   coldstart verify-contact <email>
   coldstart auth <personal|usc>
   coldstart sync [--mailbox M] [--since YYYY-MM-DD] [--apply] [--classify]
+  coldstart followups [--dry-run] [--limit N] [--now ISO]
+  coldstart report
+  coldstart schedule install|uninstall
 
 DB path: data/coldstart.db, or $COLDSTART_DB.
 """
@@ -28,6 +31,7 @@ RECRUITERS_CSV = DATA / "Recruiter Emails Tracker - Recruiters.csv"
 THREADS_CSV = DATA / "thread_ids.csv"
 OUTREACH_CSV = DATA / "outreach_tracker.csv"
 BOUNCED_TXT = DATA / "bounced.txt"
+LOGS = DATA / "logs"
 
 
 # ---- queries (importable for tests) ---------------------------------------
@@ -197,6 +201,55 @@ def cmd_sync(a, conn):
     return rc
 
 
+def _load_cfg():
+    from . import config
+    return config.load()
+
+
+def cmd_followups(a, conn):
+    from .config import ConfigError
+    from .followup.run import FollowupRun
+    from .gmail.client import GmailClient
+    try:
+        cfg = _load_cfg()
+    except ConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    def factory(mb):
+        creds = gauth.load_credentials(mb)
+        if mb == cfg["sender"]["mailbox"] and cfg["sender"]["mode"] == "draft" and not a.dry_run:
+            gauth.require_scope(creds, gauth.COMPOSE, mb, "draft mode")
+        return GmailClient(creds, mb)
+
+    now = datetime.fromisoformat(a.now) if a.now else None
+    boxes = [m for m in gauth.MAILBOXES if gauth.is_authorized(m)]
+    report = FollowupRun(conn, cfg, gmail_factory=factory, mailboxes=boxes, now=now, dry_run=a.dry_run,
+                         limit=a.limit, logs_dir=str(LOGS), bounced_path=a.bounced).run()
+    return 1 if report.errors else 0
+
+
+def cmd_report(a, conn):
+    p = LOGS / "last_run.md"
+    if not p.exists():
+        print("no run recorded yet (dry runs are not saved)")
+        return 1
+    print(p.read_text(), end="")
+
+
+def cmd_schedule(a, conn):
+    from .config import ConfigError
+    from .followup import schedule
+    if a.action == "uninstall":
+        return schedule.uninstall()
+    try:
+        cfg = _load_cfg()
+    except ConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    return schedule.install(cfg, Path.cwd())
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="coldstart")
     p.add_argument("--db", default=None, help="SQLite path (default $COLDSTART_DB or data/coldstart.db)")
@@ -255,6 +308,20 @@ def build_parser():
                     help="label replies with Gemini (needs GEMINI_API_KEY; GEMINI_MODEL optional)")
     sy.add_argument("--bounced", default=str(BOUNCED_TXT))
     sy.set_defaults(fn=cmd_sync)
+
+    fu = sub.add_parser("followups", help="sync, then send due follow-ups (one run)")
+    fu.add_argument("--dry-run", action="store_true", help="print every planned email; send and write nothing")
+    fu.add_argument("--limit", type=int, help="send at most N follow-ups")
+    fu.add_argument("--now", help="pretend it is this ISO time (Pacific if no offset)")
+    fu.add_argument("--bounced", default=str(BOUNCED_TXT))
+    fu.set_defaults(fn=cmd_followups)
+
+    rp = sub.add_parser("report", help="show what the last follow-up run did")
+    rp.set_defaults(fn=cmd_report)
+
+    sc = sub.add_parser("schedule", help="install/uninstall the launchd agent for weekday follow-up runs")
+    sc.add_argument("action", choices=["install", "uninstall"])
+    sc.set_defaults(fn=cmd_schedule)
     return p
 
 

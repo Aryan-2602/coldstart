@@ -245,42 +245,44 @@ class MailboxSync:
         for ref in self.gmail.list_messages(query):
             if self._seen(ref["id"]):
                 continue
-            msg = self.gmail.get_message(ref["id"], format="full")
-            at = msg_time(msg).isoformat(timespec="seconds")
-            addrs = failed_recipients(msg)
-            matched = False
-            msg_id = ref["id"]   # the UNIQUE id goes on the first event only
-            for addr in addrs:
-                rows = self.conn.execute(
-                    "SELECT l.id FROM leads l JOIN contacts c ON c.id=l.contact_id WHERE c.email=?",
-                    (addr,)).fetchall()
-                for r in rows:
-                    matched = True
-                    lead = self._lead(r["id"])
-                    if addr not in self.suppress:
-                        self.suppress.append(addr)
-                    if lead["state"] == S.BOUNCED:
-                        self.log(f"bounce   {lead['company']} <{addr}>: already bounced")
-                        continue
-                    self.stats.bounces += 1
-                    self.log(f"bounce   {lead['company']} <{addr}> ({at[:10]})")
-                    if S.can_transition(lead["state"], S.BOUNCED):
-                        self._move(lead, S.BOUNCED, at, f"bounce detected for {addr}")
-                    else:
-                        # a warm conversation can't be "bounced", but its contact is now unreachable:
-                        # hand it back to Aryan to find another way in
-                        if lead["state"] != S.YOUR_MOVE and S.can_transition(lead["state"], S.YOUR_MOVE):
-                            self._move(lead, S.YOUR_MOVE, at, f"contact {addr} bounced; find another contact")
-                        self.conn.execute("UPDATE leads SET next_action_at=? WHERE id=?",
-                                          (self.today.isoformat(), lead["id"]))
-                        self.log(f"         {lead['company']}: contact bounced; next action {self.today.isoformat()}")
-                    self._event(lead["id"], "bounce", at, msg_id, address=addr,
-                                subject=headers(msg).get("subject"), mailbox=self.mailbox)
-                    msg_id = None
-            if addrs and not matched:
-                self.log(f"bounce   ignored: {', '.join(addrs)} is not a lead contact")
-            elif not addrs:
-                self.log(f"bounce   ignored: could not find the failed address in message {ref['id']}")
+            self._handle_dsn(ref["id"], self.gmail.get_message(ref["id"], format="full"))
+
+    def _handle_dsn(self, message_id, msg):
+        at = msg_time(msg).isoformat(timespec="seconds")
+        addrs = failed_recipients(msg)
+        matched = False
+        msg_id = message_id   # the UNIQUE id goes on the first event only
+        for addr in addrs:
+            rows = self.conn.execute(
+                "SELECT l.id FROM leads l JOIN contacts c ON c.id=l.contact_id WHERE c.email=?",
+                (addr,)).fetchall()
+            for r in rows:
+                matched = True
+                lead = self._lead(r["id"])
+                if addr not in self.suppress:
+                    self.suppress.append(addr)
+                if lead["state"] == S.BOUNCED:
+                    self.log(f"bounce   {lead['company']} <{addr}>: already bounced")
+                    continue
+                self.stats.bounces += 1
+                self.log(f"bounce   {lead['company']} <{addr}> ({at[:10]})")
+                if S.can_transition(lead["state"], S.BOUNCED):
+                    self._move(lead, S.BOUNCED, at, f"bounce detected for {addr}")
+                else:
+                    # a warm conversation can't be "bounced", but its contact is now unreachable:
+                    # hand it back to Aryan to find another way in
+                    if lead["state"] != S.YOUR_MOVE and S.can_transition(lead["state"], S.YOUR_MOVE):
+                        self._move(lead, S.YOUR_MOVE, at, f"contact {addr} bounced; find another contact")
+                    self.conn.execute("UPDATE leads SET next_action_at=? WHERE id=?",
+                                      (self.today.isoformat(), lead["id"]))
+                    self.log(f"         {lead['company']}: contact bounced; next action {self.today.isoformat()}")
+                self._event(lead["id"], "bounce", at, msg_id, address=addr,
+                            subject=headers(msg).get("subject"), mailbox=self.mailbox)
+                msg_id = None
+        if addrs and not matched:
+            self.log(f"bounce   ignored: {', '.join(addrs)} is not a lead contact")
+        elif not addrs:
+            self.log(f"bounce   ignored: could not find the failed address in message {message_id}")
 
     # 3. replies
     def replies(self):
@@ -290,48 +292,59 @@ class MailboxSync:
                 WHERE l.mailbox=? AND l.gmail_thread_id IS NOT NULL
                   AND l.state NOT IN ({','.join('?' * len(terminal))}) ORDER BY l.id""",
             (self.mailbox, *terminal)).fetchall()
-        since_dt = datetime.combine(self.since, datetime.min.time())
         for lead in leads:
             thread = self.gmail.get_thread(lead["gmail_thread_id"], format="metadata")
             if not thread:
                 self.log(f"thread   {lead['company']}: {lead['gmail_thread_id']} no longer exists")
                 continue
-            msgs = sorted(thread.get("messages", []), key=lambda m: int(m["internalDate"]))
-            last_event = self.conn.execute(
-                "SELECT max(at) FROM events WHERE lead_id=? AND type != 'note'", (lead["id"],)).fetchone()[0]
-            # A date-only last_activity_at comes from the hand-kept tracker and means "seen through
-            # the end of that day"; event times (e.g. the day a cold email went out) start the day.
-            seen = _parse_ts(lead["last_activity_at"])
-            if seen and len(lead["last_activity_at"]) == 10:
-                seen += timedelta(days=1)
-            cutoffs = [c for c in (_parse_ts(last_event), seen, since_dt) if c]
-            cutoff = max(cutoffs)
-            latest_reply = None
-            for m in msgs:
-                if self._is_own(m) or DAEMON_RE.search(sender(m)) or self._seen(m["id"]):
-                    continue
-                t = msg_time(m)
-                if t < cutoff:
-                    continue
-                h = headers(m)
-                at = t.isoformat(timespec="seconds")
-                detail = {"from": h.get("from"), "subject": h.get("subject"),
-                          "snippet": m.get("snippet", ""), "mailbox": self.mailbox}
-                if is_auto_reply(m):
-                    self.stats.auto_replies += 1
-                    self.log(f"auto     {lead['company']}: {h.get('subject', '')!r} ({at[:10]})")
-                    self._event(lead["id"], "auto_reply", at, m["id"], **detail)
-                    continue
-                label = self._classify(m) if self.classify else None
-                if label:
-                    detail["label"] = label
-                self.stats.replies += 1
-                self.log(f"reply    {lead['company']}: from {sender(m)} {h.get('subject', '')!r} ({at[:10]})"
-                         + (f" [{label}]" if label else ""))
-                self._event(lead["id"], "reply", at, m["id"], **detail)
-                latest_reply = (at, label)
-            if latest_reply:
-                self._on_reply(lead, msgs, *latest_reply)
+            self.process_thread(lead, thread, dsn=False)
+
+    def process_thread(self, lead, thread, dsn=True):
+        """Record new replies / auto-replies in one lead's thread (and, with dsn=True, bounce
+        notices that Gmail threaded into it). Used by the sync and by the follow-up sender's
+        fresh-thread check."""
+        since_dt = datetime.combine(self.since, datetime.min.time())
+        msgs = sorted(thread.get("messages", []), key=lambda m: int(m["internalDate"]))
+        last_event = self.conn.execute(
+            "SELECT max(at) FROM events WHERE lead_id=? AND type != 'note'", (lead["id"],)).fetchone()[0]
+        # A warm lead's date-only last_activity_at comes from the hand-kept tracker and means "seen
+        # through the end of that day". A cold lead's is the day the email went out, and event
+        # times are exact, so those start the day.
+        seen = _parse_ts(lead["last_activity_at"])
+        if seen and len(lead["last_activity_at"]) == 10 and lead["origin"] != "cold":
+            seen += timedelta(days=1)
+        cutoffs = [c for c in (_parse_ts(last_event), seen, since_dt) if c]
+        cutoff = max(cutoffs)
+        latest_reply = None
+        for m in msgs:
+            if self._is_own(m) or self._seen(m["id"]):
+                continue
+            if DAEMON_RE.search(sender(m)):
+                if dsn:   # the sync's bounce search covers these; a single-thread check must too
+                    self._handle_dsn(m["id"], self.gmail.get_message(m["id"], format="full"))
+                continue
+            t = msg_time(m)
+            if t < cutoff:
+                continue
+            h = headers(m)
+            at = t.isoformat(timespec="seconds")
+            detail = {"from": h.get("from"), "subject": h.get("subject"),
+                      "snippet": m.get("snippet", ""), "mailbox": self.mailbox}
+            if is_auto_reply(m):
+                self.stats.auto_replies += 1
+                self.log(f"auto     {lead['company']}: {h.get('subject', '')!r} ({at[:10]})")
+                self._event(lead["id"], "auto_reply", at, m["id"], **detail)
+                continue
+            label = self._classify(m) if self.classify else None
+            if label:
+                detail["label"] = label
+            self.stats.replies += 1
+            self.log(f"reply    {lead['company']}: from {sender(m)} {h.get('subject', '')!r} ({at[:10]})"
+                     + (f" [{label}]" if label else ""))
+            self._event(lead["id"], "reply", at, m["id"], **detail)
+            latest_reply = (at, label)
+        if latest_reply:
+            self._on_reply(lead, msgs, *latest_reply)
 
     def _classify(self, m):
         try:
@@ -379,6 +392,12 @@ class MailboxSync:
         except BaseException:
             self.conn.rollback()
             raise
+        self._finish()
+        self.out(f"[{self.mailbox}] {self.stats.line()}")
+        return self.stats
+
+    def _finish(self):
+        """Commit (and write the suppression list) with --apply; roll back on a dry run."""
         if self.apply:
             self.conn.commit()
             for addr in self.suppress:
@@ -387,8 +406,22 @@ class MailboxSync:
             self.conn.rollback()
             if self.suppress:
                 self.log(f"would add to {self.bounced_path}: {', '.join(self.suppress)}")
-        self.out(f"[{self.mailbox}] {self.stats.line()}")
-        return self.stats
+
+
+def check_thread(conn, gmail, mailbox, lead_id, thread, *, apply, today=None,
+                 bounced_path="data/bounced.txt", out=print):
+    """Run the reply/bounce logic on one lead's already-fetched thread, in its own transaction.
+    Returns the Stats. Used by the follow-up sender right before it sends."""
+    s = MailboxSync(conn, gmail, mailbox, since=date(2000, 1, 1), apply=apply, today=today,
+                    bounced_path=bounced_path, out=out)
+    conn.execute("BEGIN")
+    try:
+        s.process_thread(s._lead(lead_id), thread)
+    except BaseException:
+        conn.rollback()
+        raise
+    s._finish()
+    return s.stats
 
 
 def sync_mailbox(conn, gmail, mailbox, **kw):

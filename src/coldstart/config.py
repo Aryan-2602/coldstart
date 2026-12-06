@@ -1,0 +1,54 @@
+"""Outreach config: config/outreach.toml (git-ignored), or $COLDSTART_CONFIG.
+config/outreach.example.toml documents every key; missing keys fall back to DEFAULTS."""
+import copy
+import os
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:   # Python 3.10
+    import tomli as tomllib
+
+DEFAULT_PATH = "config/outreach.toml"
+DEFAULTS = {
+    "sender": {"mailbox": "personal", "resume_path": "resume/Aryan_Maheshwari_Resume.pdf", "mode": "send"},
+    "schedule": {"tz": "America/Los_Angeles", "run_hours": [6, 7, 8], "run_minute": 5, "weekdays_only": True},
+    "followup": {"min_days_after_first": 7, "max_followups": 1, "no_reply_after_days": 7,
+                 "min_words": 25, "max_words": 50},
+    "pacing": {"min_gap_seconds": 60, "max_gap_seconds": 90, "max_retries": 1},
+    "exclude": {"followup_emails": [], "followup_names": [], "followup_domains": []},
+    "about": {"facts": []},
+    "style": {"banned_chars": ["—", "!"], "max_numbers": 1,
+              "banned_phrases": ["I hope this finds you well", "I came across", "thrilled", "passionate",
+                                 "delve", "leverage", "excited to", "resonates"]},
+}
+
+
+class ConfigError(Exception):
+    pass
+
+
+def config_path():
+    return Path(os.environ.get("COLDSTART_CONFIG", DEFAULT_PATH))
+
+
+def load(path=None):
+    path = Path(path) if path else config_path()
+    if not path.exists():
+        raise ConfigError(f"no config at {path}: copy config/outreach.example.toml to {path} and fill it in")
+    try:
+        data = tomllib.loads(path.read_text())
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: {e}")
+    return merge(data)
+
+
+def merge(data):
+    cfg = copy.deepcopy(DEFAULTS)
+    for section, values in data.items():
+        cfg.setdefault(section, {}).update(values)
+    if cfg["sender"]["mode"] not in ("send", "draft"):
+        raise ConfigError(f"sender.mode must be 'send' or 'draft', not {cfg['sender']['mode']!r}")
+    if cfg["followup"]["max_followups"] != 1:
+        raise ConfigError("only max_followups = 1 is supported")
+    return cfg

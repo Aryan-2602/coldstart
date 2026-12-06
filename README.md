@@ -14,7 +14,7 @@ gate before anything is sent.
 | 1 | **Verify** — free pre-send address gate (syntax, typos, disposable, bounces, already-contacted, MX when DNS is available) | ✅ v0 |
 | 2 | **Store** — SQLite leads/contacts/events, state machine (`new → verified → sent → followup_1 → followup_2 → replied / bounced / no_reply`, plus warm states), send gate enforced by trigger, tracker importers, `coldstart` CLI | ✅ v0 |
 | 3 | **Inbox watcher** — read-only Gmail sync: thread id resolution, bounce (DSN) and reply / auto-reply detection, dry run by default | ✅ v0 |
-| 4 | **Follow-up scheduler** — day 4–5 and day 10 nudges in-thread; stops on any reply | ⏳ |
+| 4 | **Follow-up sender** — one in-thread nudge 7+ days after a cold email (resume attached), fresh-thread check before every send, lint-gated template text, paced sends, daily report, launchd schedule | ✅ v0 |
 | 5 | **Mail standards + writer/critic** — `style.yaml` rubric, LLM writer, LLM judge | ⏳ |
 | 6 | **Resume tailor** — selection from a verified bullet bank, never generation | ⏳ |
 | 7 | **Sourcer + enricher** — HN Who's Hiring, Ashby/Greenhouse/Lever, contact lookup | ⏳ |
@@ -39,6 +39,12 @@ coldstart verify-contact jane@acme.com   # checker SEND -> contact verified_via=
 coldstart auth personal            # browser sign-in (see Gmail setup below)
 coldstart sync --since 2026-11-01  # dry run: prints planned changes, writes nothing
 coldstart sync --apply             # write them (--mailbox M, --classify optional)
+
+cp config/outreach.example.toml config/outreach.toml   # then fill it in (git-ignored)
+coldstart followups --dry-run      # sync, then print every follow-up it would send
+coldstart followups                # one real run (what the schedule runs)
+coldstart report                   # what the last run did
+coldstart schedule install         # launchd: weekdays at run_hours:run_minute (uninstall to stop)
 pytest
 ```
 
@@ -72,5 +78,28 @@ leads bounced from mailer-daemon/postmaster notices (and adds them to `data/boun
 cold leads move to `replied`, warm ones to `your_move`, both due today. Out-of-office replies are recorded as
 events only. Each Gmail message is recorded at most once. `--classify` asks Gemini (`GEMINI_API_KEY`,
 `GEMINI_MODEL`) to tag replies as interview/rejection/question/other; if that fails, the sync carries on.
+
+## Follow-ups (component 4)
+
+`coldstart followups` runs: sync both mailboxes, mark `followup_1` leads `no_reply` once the follow-up
+has waited `no_reply_after_days` with no reply, then send one follow-up to each eligible cold lead.
+
+A lead is eligible when it is `origin = cold`, `state = sent`, has a Gmail thread and a verified contact,
+its first email is at least `min_days_after_first` days old (Pacific dates), and no `[exclude]` rule
+matches its email, domain or name. Right before sending, the thread is fetched again:
+- someone else has posted → the watcher records it (reply, auto-reply or bounce) and the lead is skipped
+- you already sent a second message → it is recorded as an external follow-up (`followup_1`), nothing is sent
+
+The text is deterministic: a greeting, one of three rotating middles, and a fixed close, checked by
+`coldstart/style/lint.py` (word count, banned characters and phrases, at most one number). Mail is a
+reply in the original thread (`Re:` subject, `In-Reply-To`/`References`) with the resume attached.
+Sends are spaced 60–90 s apart with one retry. Nothing is sent on weekends when `weekdays_only` is set.
+Warm and agency leads are never sent automatically; when due they are listed under "Your move".
+
+Every run's report is printed, appended to `data/logs/<date>.md`, and in `send` mode emailed to
+yourself. Of the three daily runs, a quiet run only emails if no report has gone out that day.
+`mode = "draft"` creates Gmail drafts instead. That needs the `gmail.compose` permission, so run
+`coldstart auth <mailbox>` once more after switching. In draft mode a lead moves to `followup_1` when
+its draft is created.
 
 `data/` is git-ignored: bounce lists, sent logs and leads stay on your machine.

@@ -11,8 +11,14 @@ class Gmail(Protocol):
     def get_thread(self, id: str, format: str = "metadata") -> Optional[dict]: ...  # None if missing
 
 
+class GmailSender(Gmail, Protocol):
+    def send_message(self, raw: str, thread_id: Optional[str] = None) -> dict: ...
+    def create_draft(self, raw: str, thread_id: Optional[str] = None) -> dict: ...
+
+
 class GmailClient:
-    """Only read calls are exposed: this component never sends, labels or modifies mail."""
+    """Read calls, plus send/draft for the follow-up sender. Nothing labels, trashes or
+    modifies existing mail; the inbox watcher only uses the read calls."""
 
     def __init__(self, creds, mailbox="personal"):
         from googleapiclient.discovery import build
@@ -51,3 +57,11 @@ class GmailClient:
             if e.resp.status in (400, 404):   # unknown or malformed id
                 return None
             raise
+
+    def send_message(self, raw, thread_id=None):
+        body = {"raw": raw, **({"threadId": thread_id} if thread_id else {})}
+        return self._run(self._svc.users().messages().send(userId="me", body=body))
+
+    def create_draft(self, raw, thread_id=None):
+        msg = {"raw": raw, **({"threadId": thread_id} if thread_id else {})}
+        return self._run(self._svc.users().drafts().create(userId="me", body={"message": msg}))

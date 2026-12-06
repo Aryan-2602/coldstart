@@ -1,0 +1,43 @@
+# Coldstart outreach config. Copy to config/outreach.toml (git-ignored) and fill in.
+
+[sender]
+mailbox = "personal"                         # "personal" | "usc": the mailbox follow-ups go out from
+resume_path = "resume/Your_Resume.pdf"       # attached to every follow-up
+mode = "send"                                # "send" | "draft" (draft needs the gmail.compose permission)
+
+[schedule]
+tz = "America/Los_Angeles"                   # dates ("7 days after") are counted in this zone
+run_hours = [6, 7, 8]                        # launchd runs `coldstart followups` at each of these hours
+run_minute = 5
+weekdays_only = true                         # also enforced by the run itself: no sends on weekends
+
+[followup]
+min_days_after_first = 7                     # first email must be at least this many days old
+max_followups = 1                            # one follow-up, then no_reply
+no_reply_after_days = 7                      # days after the follow-up before the lead becomes no_reply
+min_words = 25
+max_words = 50
+
+[pacing]
+min_gap_seconds = 60                         # random pause between sends
+max_gap_seconds = 90
+max_retries = 1
+
+[exclude]
+# Case-insensitive. Names are "First" or "First Last", optionally "Name @ Company":
+# they match whole words of the contact's name (or the first part of the email address).
+followup_emails = ["someone@example.com"]
+followup_names = ["Jane @ Example Corp", "John Doe"]
+followup_domains = ["example.org"]
+
+[about]
+facts = [
+  "Placeholder fact one about you.",
+  "Placeholder fact two about you.",
+]
+
+[style]
+banned_chars = ["—", "!"]
+max_numbers = 1                              # digit groups: "15-minute" and "Jan 10" each count as one
+banned_phrases = ["I hope this finds you well", "I came across", "thrilled", "passionate",
+                  "delve", "leverage", "excited to", "resonates"]

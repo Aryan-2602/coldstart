@@ -1,6 +1,7 @@
 """Lead state machine: the single source of truth for states and transitions.
 
 Cold path:  new -> verified -> sent -> followup_1 -> followup_2 -> no_reply
+            (followup_1 -> no_reply directly when only one follow-up is sent)
             any sent-type state -> replied | bounced
 Warm path:  awaiting_reply, your_move, rescheduling, interviewing, stalled
             move freely among each other and to closed.
@@ -35,7 +36,7 @@ ALLOWED = {
     NEW: {VERIFIED, CLOSED},
     VERIFIED: {SENT, CLOSED},
     SENT: {FOLLOWUP_1, REPLIED, BOUNCED, CLOSED},
-    FOLLOWUP_1: {FOLLOWUP_2, REPLIED, BOUNCED, CLOSED},
+    FOLLOWUP_1: {FOLLOWUP_2, NO_REPLY, REPLIED, BOUNCED, CLOSED},   # no_reply: max_followups = 1
     FOLLOWUP_2: {NO_REPLY, REPLIED, BOUNCED, CLOSED},
     REPLIED: WARM | {CLOSED},   # a reply turns a cold lead into a warm conversation
     **{s: (WARM - {s}) | {CLOSED} for s in WARM},
