@@ -23,6 +23,7 @@ from . import select
 from .compose import ComposeError, compose
 from .send import Pacer, build_mime, is_own, reply_headers, visible_messages
 from ..reporting import publish
+from ..resume import versions as resume_versions
 
 
 @dataclass
@@ -210,12 +211,16 @@ class FollowupRun:
             except ComposeError as e:
                 self._skip(lead, f"composed text fails lint: {e}")
                 continue
+            attachment, problem = resume_versions.for_followup(self.conn, self.cfg, lead["id"])
+            if problem:   # never swap in a different resume from the one the first email carried
+                self._skip(lead, problem)
+                continue
             subject, in_reply_to, refs = reply_headers(thread)
             msg = build_mime(from_addr=self.address, to=lead["email"], subject=subject, body=c.text,
-                             in_reply_to=in_reply_to, references=refs, attachment=resume)
+                             in_reply_to=in_reply_to, references=refs, attachment=attachment)
             plan = {"name": lead["name"] or lead["email"], "company": lead["company"], "to": lead["email"],
                     "subject": subject, "thread_id": lead["gmail_thread_id"], "in_reply_to": in_reply_to,
-                    "attachment": resume.name, "words": c.words, "variant": c.variant, "lint": "ok",
+                    "attachment": attachment.name, "words": c.words, "variant": c.variant, "lint": "ok",
                     "body": c.text}
             if self.dry_run:
                 self.report.planned.append(plan)
@@ -228,7 +233,8 @@ class FollowupRun:
                 continue
             msg_id = resp["id"]
             self._record_followup(lead, msg_id, self._now_iso(),
-                                  {"mode": self.mode, "words": c.words, "variant": c.variant, "subject": subject})
+                                  {"mode": self.mode, "words": c.words, "variant": c.variant, "subject": subject,
+                                   "attachment": str(attachment)})
             delivered += 1
             self.report.sent.append({k: plan[k] for k in ("name", "company", "words")} | {"mode": self.mode})
             self.out(f"{self.mode}: {plan['name']}, {plan['company']} ({c.words} words)")

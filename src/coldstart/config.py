@@ -28,6 +28,9 @@ DEFAULTS = {
         # which cited project picks which link line (matched against the start of the fact text)
         "link_projects": {"nlp": ["Clausewise"], "default": ["Inferno"]},
     },
+    "resume": {"tailor": False, "max_bullets_per_role": 3, "max_projects": 3,
+               "bank_path": "resume/bank.yaml", "suggestions_path": "resume/bank.suggestions.yaml",
+               "out_dir": "resume/out", "template": "resume/template.typ", "github": "", "site": ""},
     "llm": {"provider": "gemini", "model_env": "GEMINI_MODEL", "key_env": "GEMINI_API_KEY",
             "temperature": 0.4, "max_rewrites": 2},
     "style": {"banned_chars": ["—", "!"], "max_numbers": 1, "subject_max_words": 9,

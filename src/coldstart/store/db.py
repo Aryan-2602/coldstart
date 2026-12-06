@@ -60,8 +60,27 @@ def _v5_draft_superseded_status(conn):
     _rebuild_drafts(conn, ("pending", "approved", "rejected", "sent", "error", "superseded"))
 
 
+RESUME_VERSIONS_SQL = """CREATE TABLE IF NOT EXISTS resume_versions (
+    id            INTEGER PRIMARY KEY,
+    lead_id       INTEGER NOT NULL REFERENCES leads(id),
+    status        TEXT NOT NULL CHECK (status IN ('passed', 'rejected', 'error')),
+    path          TEXT,
+    sha256        TEXT,
+    bank_sha256   TEXT NOT NULL,
+    selection_json TEXT,
+    critic_json   TEXT,
+    gaps_json     TEXT,
+    created_at    TEXT NOT NULL)"""
+
+
+def _v6_resume_versions(conn):
+    """Component 6: tailored resumes, one row per tailor run (path/sha256 only when it passed)."""
+    conn.execute(RESUME_VERSIONS_SQL)
+
+
 # version -> migration that brings the DB from version-1 to version
-MIGRATIONS = {2: _v2_gmail, 3: _v3_writer, 4: _v4_draft_error_status, 5: _v5_draft_superseded_status}
+MIGRATIONS = {2: _v2_gmail, 3: _v3_writer, 4: _v4_draft_error_status, 5: _v5_draft_superseded_status,
+              6: _v6_resume_versions}
 LATEST = max(MIGRATIONS)
 
 

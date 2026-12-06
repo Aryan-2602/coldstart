@@ -18,6 +18,8 @@
   coldstart outbox [--status S] | outbox show <draft_id>
   coldstart send-new [--dry-run] [--limit N] [--now ISO]
   coldstart run [--dry-run] [--limit N] [--now ISO]
+  coldstart resume extract [PDF] [--force] | check | suggest [--github U] [--site URL] [--linkedin-export DIR]
+  coldstart resume tailor <lead_id> [--jd FILE] | show <lead_id>
 
 DB path: data/coldstart.db, or $COLDSTART_DB.
 """
@@ -419,6 +421,221 @@ def cmd_schedule(a, conn):
     return schedule.install(cfg, Path.cwd())
 
 
+# ---- resume (component 6) -------------------------------------------------
+
+def _llm_or_exit(cfg):
+    from .writer import llm
+    try:
+        return llm.from_config(cfg)
+    except llm.LLMError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return None
+
+
+def cmd_resume(a, conn):
+    from .resume import bank as B
+    if (cfg := _cfg_or_exit()) is None:
+        return 2
+    rc = cfg["resume"]
+    try:
+        return {"extract": _resume_extract, "check": _resume_check, "suggest": _resume_suggest,
+                "tailor": _resume_tailor, "show": _resume_show}[a.action](a, conn, cfg, rc)
+    except B.BankError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+def _resume_extract(a, conn, cfg, rc):
+    from .resume import extract as X
+    pdf = Path(a.arg or cfg["sender"]["resume_path"])
+    if not pdf.exists():
+        print(f"error: no PDF at {pdf}", file=sys.stderr)
+        return 1
+    if (model := _llm_or_exit(cfg)) is None:
+        return 2
+    from .writer.llm import RetryingLLM
+    try:
+        bank = X.extract(pdf, RetryingLLM(model), rc["bank_path"], force=a.force)
+    except X.ExtractionError as e:
+        print(f"error: {e}\nnothing written.", file=sys.stderr)
+        return 1
+    n_b = sum(len(s["bullets"]) for s in bank["experience"] + bank["projects"])
+    print(f"wrote {rc['bank_path']}: {len(bank['experience'])} roles, {len(bank['projects'])} projects, "
+          f"{n_b} bullets, {len(bank['skills'])} skills; every field verified against {pdf.name}")
+    print("next: review titles (approved_titles) and skill levels, then set reviewed: true")
+    return 0
+
+
+def _resume_check(a, conn, cfg, rc):
+    from .resume import bank as B
+    bank = B.load(rc["bank_path"])
+    problems = B.check(bank)
+    for p in problems:
+        print(f"  {p}")
+    if problems:
+        print(f"{rc['bank_path']}: {len(problems)} problem(s)")
+        return 1
+    print(f"{rc['bank_path']}: valid; reviewed: {str(bank['reviewed']).lower()}")
+    if not bank["reviewed"]:
+        print(B.REVIEW_MSG)
+    return 0
+
+
+def _resume_suggest(a, conn, cfg, rc):
+    from .resume import bank as B, suggest as G
+    bank = B.load_checked(rc["bank_path"], reviewed=False)
+    gh, site = a.github or rc.get("github"), a.site or rc.get("site")
+    if not (gh or site or a.linkedin_export):
+        print("error: give --github USER, --site URL and/or --linkedin-export DIR", file=sys.stderr)
+        return 2
+    import urllib.error
+    sources = []
+    try:
+        if gh:
+            sources += G.github_sources(gh)
+        if site:
+            sources += G.site_sources(site)
+    except (urllib.error.URLError, TimeoutError, ValueError) as e:
+        print(f"error: fetching sources failed: {e}", file=sys.stderr)
+        return 1
+    if a.linkedin_export:
+        sources += G.linkedin_sources(a.linkedin_export)
+    print(f"read {len(sources)} source(s)")
+    if (model := _llm_or_exit(cfg)) is None:
+        return 2
+    from .writer.llm import RetryingLLM
+    keep, dropped = G.suggest(bank, sources, RetryingLLM(model))
+    G.write(keep, rc["suggestions_path"])
+    for d in dropped:
+        print(f"  dropped: {d}")
+    print(f"wrote {rc['suggestions_path']}: {len(keep['bullets'])} bullets, {len(keep['projects'])} projects, "
+          f"{len(keep['skills'])} skills (nothing added to the bank: move entries by hand)")
+    return 0
+
+
+def _print_tailor_attempt(att):
+    print(f"  attempt {att.number}: {att.status.upper()}")
+    for v in att.violations:
+        print(f"    - {v}")
+
+
+def _resume_tailor(a, conn, cfg, rc):
+    from datetime import date as _date
+
+    from .resume import bank as B, render as R, tailor as T, versions as V
+    from .writer import write
+    if a.arg is None or not a.arg.isdigit():
+        print("error: resume tailor <lead_id>", file=sys.stderr)
+        return 2
+    bank = B.load_checked(rc["bank_path"])            # refuses while reviewed: false
+    lead = write.lead_row(conn, int(a.arg))
+    if lead is None:
+        print(f"error: no lead {a.arg}", file=sys.stderr)
+        return 1
+    jd = Path(a.jd).read_text() if a.jd else ""
+    src = T.source_text(lead, jd)
+    if (model := _llm_or_exit(cfg)) is None:
+        return 2
+    bank_sha = B.sha256_file(rc["bank_path"])
+    print(f"== lead #{lead['id']} {lead['company']}  (job text: {'--jd ' + a.jd if a.jd else 'company_context'})")
+    try:
+        result = T.tailor_lead(cfg, bank, lead, src, model)
+    except T.TailorAborted as e:
+        for att in e.result.attempts:
+            _print_tailor_attempt(att)
+        V.store(conn, lead["id"], status="error", bank_sha256=bank_sha, selection=None,
+                critic=[[str(v) for v in x.violations] for x in e.result.attempts], gaps=None)
+        print(f"\nerror: {e.error}  (fix {e.error.env_var} and re-run)", file=sys.stderr)
+        return 2
+    for att in result.attempts:
+        _print_tailor_attempt(att)
+    final = result.final
+    critic = {"attempts": [x.verdict.as_json() if x.verdict else None for x in result.attempts], "jd": a.jd}
+    if not result.approved:
+        V.store(conn, lead["id"], status=final.status, bank_sha256=bank_sha, selection=final.selection,
+                critic=critic, gaps=final.gaps)
+        print(f"not tailored: {final.status}; sends keep using the base resume")
+        return 1
+    path = R.out_path(rc["out_dir"], lead["company"], _date.today())
+    try:
+        sel, dropped = R.render(bank, final.selection, path=path, template=rc.get("template"))
+    except R.RenderError as e:
+        V.store(conn, lead["id"], status="rejected", bank_sha256=bank_sha, selection=final.selection,
+                critic={**critic, "render": str(e)}, gaps=final.gaps)
+        print(f"error: render failed: {e}", file=sys.stderr)
+        return 1
+    critic["dropped_to_fit"] = dropped
+    vid = V.store(conn, lead["id"], status="passed", path=path, bank_sha256=bank_sha, selection=sel,
+                  critic=critic, gaps=final.gaps)
+    print(f"wrote {path} (version #{vid}, 1 page, ATS text check passed"
+          + (f", dropped {len(dropped)} bullet(s) to fit" if dropped else "") + ")")
+    _print_gaps(final.gaps)
+    if not rc["tailor"]:
+        print("note: [resume] tailor = false, so send-new still attaches the base resume")
+    return 0
+
+
+def _print_gaps(gaps):
+    if not gaps:
+        return
+    print("gaps (in the job, not in your bank; never added): " + (", ".join(gaps["missing"]) or "none"))
+    if gaps.get("familiar_only"):
+        print("familiar only (in the bank, not listed): " + ", ".join(gaps["familiar_only"]))
+
+
+def _resume_show(a, conn, cfg, rc):
+    from .resume import bank as B, versions as V
+    from .resume.textmatch import norm
+    if a.arg is None or not a.arg.isdigit():
+        print("error: resume show <lead_id>", file=sys.stderr)
+        return 2
+    row = V.latest(conn, int(a.arg), status=None)
+    if row is None:
+        print(f"lead {a.arg}: no tailored resume (sends use {cfg['sender']['resume_path']})")
+        return 0
+    print(f"version #{row['id']} lead #{row['lead_id']}: {row['status']}  ({row['created_at']})")
+    if row["path"]:
+        print(f"file: {row['path']}")
+    bank = B.load(rc["bank_path"])
+    if row["bank_sha256"] != B.sha256_file(rc["bank_path"]):
+        print("note: bank.yaml has changed since this version was made")
+    sel = json.loads(row["selection_json"] or "null")
+    if not sel:
+        print(row["critic_json"])
+        return 0
+    idx = B.bullet_index(bank)
+    secs = B.sections(bank)
+    print("\nTitles:")
+    for e in bank["experience"]:
+        t = sel["title_choice"].get(e["id"], e["official_title"])
+        print(f"  {e['org']}: {t}" + ("" if t == e["official_title"] else f"   (official: {e['official_title']})"))
+    print("\nBullets vs. the base resume (= keep, ~ rephrased, - left out):")
+    for sid, (kind, s) in secs.items():
+        if kind == "project" and sid not in sel["projects"]:
+            print(f"  [{s['name']}] - project left out")
+            continue
+        print(f"  [{s.get('org') or s.get('name')}]")
+        chosen = {it["bank_id"]: it["text"] for it in sel["bullets"].get(sid, [])}
+        for b in s["bullets"]:
+            if b["id"] not in chosen:
+                print(f"    - {b['text']}")
+            elif norm(chosen[b["id"]]) == norm(b["text"]):
+                print(f"    = {b['text']}")
+            else:
+                print(f"    ~ {b['text']}\n      -> {chosen[b['id']]}")
+    picked = {x.lower() for x in sel["skills"]}
+    print("\nSkills: " + ", ".join(sel["skills"]))
+    left = [s["name"] for s in bank["skills"] if s["name"].lower() not in picked]
+    if left:
+        print("Left out: " + ", ".join(left))
+    critic = json.loads(row["critic_json"] or "{}")
+    if critic.get("dropped_to_fit"):
+        print("Dropped to fit one page: " + ", ".join(b for _, b in critic["dropped_to_fit"]))
+    print()
+    _print_gaps(json.loads(row["gaps_json"] or "null"))
+    return 0
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="coldstart")
     p.add_argument("--db", default=None, help="SQLite path (default $COLDSTART_DB or data/coldstart.db)")
@@ -520,6 +737,16 @@ def build_parser():
 
     rp = sub.add_parser("report", help="show what the last run did")
     rp.set_defaults(fn=cmd_report)
+
+    rs = sub.add_parser("resume", help="resume bank and tailoring (component 6)")
+    rs.add_argument("action", choices=["extract", "check", "suggest", "tailor", "show"])
+    rs.add_argument("arg", nargs="?", help="extract: PDF path; tailor/show: lead id")
+    rs.add_argument("--force", action="store_true", help="extract: overwrite an existing bank.yaml")
+    rs.add_argument("--jd", help="tailor: job description file")
+    rs.add_argument("--github", help="suggest: GitHub user")
+    rs.add_argument("--site", help="suggest: personal site URL")
+    rs.add_argument("--linkedin-export", help="suggest: folder of LinkedIn's data export")
+    rs.set_defaults(fn=cmd_resume)
 
     sc = sub.add_parser("schedule", help="install/uninstall the launchd agent for weekday `coldstart run`s")
     sc.add_argument("action", choices=["install", "uninstall"])

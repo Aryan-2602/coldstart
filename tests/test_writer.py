@@ -374,7 +374,13 @@ def test_weekend_sends_nothing(conn, cfg, tmp_path):
 
 from types import SimpleNamespace
 
-from google.genai import errors as genai_errors
+
+
+def genai_errors():
+    """google-genai is an optional extra: only the tests that build its error types need it."""
+    pytest.importorskip("google.genai")
+    from google.genai import errors
+    return errors
 
 from coldstart import cli
 from coldstart.writer import llm as llm_mod
@@ -385,28 +391,31 @@ MODEL_404 = LLMConfigError("Gemini model 'gemini-nope' not found (404): set GEMI
 
 
 def client_error(code, status, message):
-    return genai_errors.ClientError(code, {"error": {"code": code, "status": status, "message": message}})
+    return genai_errors().ClientError(code, {"error": {"code": code, "status": status, "message": message}})
 
 
 @pytest.mark.parametrize("err, env", [
-    (client_error(404, "NOT_FOUND", "models/gemini-nope is not found"), "GEMINI_MODEL"),
-    (client_error(401, "UNAUTHENTICATED", "Request had invalid authentication credentials."), "GEMINI_API_KEY"),
-    (client_error(403, "PERMISSION_DENIED", "Permission denied"), "GEMINI_API_KEY"),
-    (client_error(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key."), "GEMINI_API_KEY"),
-    (client_error(400, "INVALID_ARGUMENT", "response_json_schema is not supported"), "GEMINI_MODEL"),
+    (lambda: client_error(404, "NOT_FOUND", "models/gemini-nope is not found"), "GEMINI_MODEL"),
+    (lambda: client_error(401, "UNAUTHENTICATED", "Request had invalid authentication credentials."),
+     "GEMINI_API_KEY"),
+    (lambda: client_error(403, "PERMISSION_DENIED", "Permission denied"), "GEMINI_API_KEY"),
+    (lambda: client_error(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key."),
+     "GEMINI_API_KEY"),
+    (lambda: client_error(400, "INVALID_ARGUMENT", "response_json_schema is not supported"), "GEMINI_MODEL"),
 ])
 def test_non_retryable_errors_name_the_env_var(err, env):
-    e = classify_api_error(err, model="gemini-nope", model_env="GEMINI_MODEL", key_env="GEMINI_API_KEY")
+    e = classify_api_error(err(), model="gemini-nope", model_env="GEMINI_MODEL", key_env="GEMINI_API_KEY")
     assert isinstance(e, LLMConfigError) and e.env_var == env and env in str(e)
 
 
 @pytest.mark.parametrize("err", [
-    genai_errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "overloaded"}}),
-    client_error(429, "RESOURCE_EXHAUSTED", "quota"),
-    ValueError("not json"),
+    lambda: genai_errors().ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE",
+                                                       "message": "overloaded"}}),
+    lambda: client_error(429, "RESOURCE_EXHAUSTED", "quota"),
+    lambda: ValueError("not json"),
 ])
 def test_transient_and_content_errors_are_not_fatal(err):
-    assert classify_api_error(err, model="m", model_env="GEMINI_MODEL", key_env="GEMINI_API_KEY") is None
+    assert classify_api_error(err(), model="m", model_env="GEMINI_MODEL", key_env="GEMINI_API_KEY") is None
 
 
 def test_gemini_client_raises_config_error_for_404():
@@ -711,7 +720,7 @@ def test_compose_redo_supersedes_old_approved_drafts(tmp_path, monkeypatch, caps
 # ---- transient API errors (503 / 429) never spend a rewrite ---------------
 
 def overloaded():
-    return genai_errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE",
+    return genai_errors().ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE",
                                                     "message": "This model is currently experiencing high demand."}})
 
 

@@ -77,6 +77,21 @@ CREATE TABLE IF NOT EXISTS mailboxes (
     history_id   TEXT
 );
 
+-- component 6: tailored resumes (path and sha256 only for status 'passed')
+CREATE TABLE IF NOT EXISTS resume_versions (
+    id            INTEGER PRIMARY KEY,
+    lead_id       INTEGER NOT NULL REFERENCES leads(id),
+    status        TEXT NOT NULL CHECK (status IN ('passed', 'rejected', 'error')),
+    path          TEXT,
+    sha256        TEXT,
+    bank_sha256   TEXT NOT NULL,
+    selection_json TEXT,
+    critic_json   TEXT,
+    gaps_json     TEXT,
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_resume_versions_lead ON resume_versions(lead_id, status);
+
 CREATE INDEX IF NOT EXISTS idx_leads_state_next ON leads(state, next_action_at);
 CREATE INDEX IF NOT EXISTS idx_events_lead ON events(lead_id);
 

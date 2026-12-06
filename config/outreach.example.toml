@@ -63,6 +63,16 @@ ask_nontech_recruiter = "Do you place ML or data roles? If not, could you point 
 closing = "Resume attached.\n\nThanks,\nYou"
 subject_rule = "short and specific to the company or role, no clickbait"
 
+[resume]
+tailor = false                  # true: send-new attaches the lead's latest passing tailored resume
+max_bullets_per_role = 3
+max_projects = 3
+bank_path = "resume/bank.yaml"  # from `coldstart resume extract`; review it, then set reviewed: true
+out_dir = "resume/out"          # tailored PDFs: <company-slug>_<YYYY-MM-DD>.pdf
+template = "resume/template.typ"   # optional override of the packaged Typst template
+github = ""                     # defaults for `coldstart resume suggest`
+site = ""
+
 [llm]
 provider = "gemini"
 model_env = "GEMINI_MODEL"      # the model name is read from this environment variable

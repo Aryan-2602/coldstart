@@ -16,7 +16,7 @@ gate before anything is sent.
 | 3 | **Inbox watcher** — read-only Gmail sync: thread id resolution, bounce (DSN) and reply / auto-reply detection, dry run by default | ✅ v0 |
 | 4 | **Follow-up sender** — one in-thread nudge 7+ days after a cold email (resume attached), fresh-thread check before every send, lint-gated template text, paced sends, daily report, launchd schedule | ✅ v0 |
 | 5 | **First-email writer + critic + sender** — code writes the fixed lines, an LLM writes only a cited middle, a rules → grounding → LLM-judge critic with up to 2 rewrites, Apollo intake, capped and de-duplicated sending | ✅ v0 |
-| 6 | **Resume tailor** — selection from a verified bullet bank, never generation | ⏳ |
+| 6 | **Resume tailor** — selection and light rephrasing from a reviewed bullet bank (never generation), title/number/term/skill checks plus a meaning judge, 1-page ATS-safe Typst render, the same file attached to the first email and its follow-up | ✅ v0 |
 | 7 | **Sourcer + enricher** — HN Who's Hiring, Ashby/Greenhouse/Lever, contact lookup | ⏳ |
 | 8 | **Orchestration** — LangGraph graph with an approval interrupt | ⏳ |
 | 9 | **Dashboard + evals** — reply rate by source, rubric pass rate, resume grounding | ⏳ |
@@ -24,7 +24,7 @@ gate before anything is sent.
 ## Quickstart
 
 ```bash
-pip install -e ".[dev,dns,gmail,llm]"
+pip install -e ".[dev,dns,gmail,llm,resume]"
 coldstart-verify careers@buildq.ai jane@gmial.com --suppress data/bounced.txt --sent data/sent.txt
 
 coldstart db init                  # data/coldstart.db (or $COLDSTART_DB)
@@ -49,6 +49,11 @@ coldstart compose --all-verified               # write + critique first emails i
 coldstart outbox --status approved             # list drafts; `outbox show <id>` for every check
 coldstart send-new --dry-run                   # print what would go out
 coldstart run                                  # sync -> follow-ups -> new emails (what the schedule runs)
+coldstart resume extract           # resume PDF -> resume/bank.yaml (review it, then set reviewed: true)
+coldstart resume check             # validate the bank
+coldstart resume suggest --github you --site https://you.dev   # proposals -> resume/bank.suggestions.yaml
+coldstart resume tailor 42 --jd jd.txt   # -> resume/out/<company>_<date>.pdf
+coldstart resume show 42           # diff vs. the base resume, titles, gaps
 coldstart schedule install         # launchd: weekdays at run_hours:run_minute (uninstall to stop)
 pytest
 ```
@@ -139,6 +144,47 @@ Resume attached. Thanks, Aryan                  <- code: closing
    DB's verified-contact gate. The email goes out as a new thread with the resume, 60–90 s apart; the lead becomes
    `sent` with a follow-up due in 7 days, so component 4 picks it up without any hand-off.
 
+## How a resume is tailored (component 6)
+
+The rule: **the resume is selected from a reviewed bullet bank and lightly rephrased, never written.**
+Every line on a tailored resume traces to a bank entry; a JD keyword Aryan doesn't have is reported as a
+gap and never added.
+
+1. **Extract, once.** `coldstart resume extract` reads the PDF's text and link targets; an LLM only sorts
+   that text into fields. Code assigns ids, derives each bullet's numbers, sets `approved_titles` to the
+   official title, every skill to `proficient`, and `reviewed: false`. Then it diffs the bank against the
+   PDF: every bullet must appear in the PDF text (fuzzy ≥ 0.9), every name, title, date and skill exactly,
+   every link must be one of the PDF's own links. One miss and nothing is written. It never overwrites an
+   existing bank without `--force`.
+2. **Review.** Add honest alternative titles to `approved_titles`, set skill levels
+   (`expert | proficient | familiar`; familiar skills are never listed), then `reviewed: true`.
+   `resume tailor` refuses to run until then.
+3. **Suggest (optional).** `coldstart resume suggest` reads public GitHub READMEs (unauthenticated REST API),
+   the personal site, and optionally LinkedIn's data export (`--linkedin-export DIR`: Positions.csv,
+   Projects.csv, Skills.csv; LinkedIn is never scraped). Each proposal must carry a source URL and a quote
+   that is verbatim in that source (and contains every number in the bullet). They go to
+   `resume/bank.suggestions.yaml`; nothing enters the bank until Aryan copies it over.
+4. **Tailor.** From the job description (`--jd FILE`) and/or the lead's `company_context`, the LLM returns
+   only a selection: a title per role, bank bullet ids with (possibly rephrased) text, 2–3 projects, skills,
+   JD keywords. The critic collects every violation:
+   - each title is in that role's `approved_titles` (exact match)
+   - each bullet id exists and belongs to that role or project; a rephrase keeps every number (23% stays
+     23%), adds no number, adds no proper noun / tool / tech name the original lacks ("Kubernetes",
+     even lower-case), and is at most 1.15× the original's length
+   - 1–3 bullets per role, every role present, 2–3 projects; skills are bank skills that aren't `familiar`
+   - a separate judge call: meaning preserved 5/5 for every rephrased bullet, relevance to the job ≥ 3
+   - gaps are computed by code (keywords that appear in the job text but nowhere in the bank) and reported
+   Failures go back for up to two rewrites, with the same API-error handling as the email writer.
+5. **Render.** Typst (`resume/template.typ` if present, else the packaged single-column template: real text,
+   standard headings, no tables or images) → `resume/out/<company>_<date>.pdf`, never overwriting a file.
+   It must be exactly one page; otherwise the lowest-ranked bullet is dropped and it re-renders, up to 5
+   times. Then an ATS check extracts the PDF's text and requires every heading and every bullet in it.
+   Each run is stored in `resume_versions` (path, sha256, bank sha256, selection, critic, gaps).
+6. **Attach.** With `[resume] tailor = true`, `send-new` attaches the lead's latest passing tailored resume
+   (if the file is still there with its recorded sha256), else `sender.resume_path`, and records the file in
+   the `sent` event. The follow-up attaches that same file; if it has gone missing the follow-up is skipped
+   rather than sent with a different resume. `tailor` defaults to false.
+
 ## Follow-ups (component 4)
 
 `coldstart followups` runs: sync both mailboxes, mark `followup_1` leads `no_reply` once the follow-up
@@ -165,4 +211,5 @@ its draft is created.
 Settings such as `GEMINI_API_KEY` and `GEMINI_MODEL` can live in a git-ignored `.env` in the repo root;
 the CLI loads it at startup, and variables already set in your shell take precedence.
 
-`data/` is git-ignored: bounce lists, sent logs and leads stay on your machine.
+`data/` and `resume/` are git-ignored: bounce lists, sent logs, leads, the bullet bank and tailored PDFs
+stay on your machine.

@@ -22,6 +22,7 @@ from ..followup.select import Skip
 from ..followup.send import Pacer, build_mime
 from ..gmail.watcher import headers, msg_time
 from ..reporting import publish
+from ..resume import versions as resume_versions
 from ..store import states as S
 from ..style import word_count
 
@@ -192,7 +193,7 @@ class SendNewRun:
                  AND NOT EXISTS (SELECT 1 FROM drafts d3 WHERE d3.lead_id = d.lead_id
                                  AND d3.status IN ('approved', 'sent'))""").fetchall()
 
-    def _record(self, row, resp, words):
+    def _record(self, row, resp, words, attachment):
         at = self._now_iso()
         self.conn.execute("BEGIN")
         self.conn.execute("UPDATE drafts SET status='sent', sent_message_id=? WHERE id=?", (resp["id"], row["draft_id"]))
@@ -201,7 +202,7 @@ class SendNewRun:
         self.conn.execute(
             "INSERT INTO events(lead_id, type, at, detail, gmail_message_id) VALUES (?, 'sent', ?, ?, ?)",
             (row["id"], at, json.dumps({"subject": row["subject"], "draft_id": row["draft_id"], "words": words,
-                                        "mode": self.mode}), resp["id"]))
+                                        "mode": self.mode, "attachment": str(attachment)}), resp["id"]))
         S.transition(self.conn, row["id"], S.SENT, at=at, note="first email")
         self.conn.execute("UPDATE leads SET next_action_at=? WHERE id=?",
                           ((self.today + timedelta(days=FOLLOWUP_DAYS)).isoformat(), row["id"]))
@@ -241,11 +242,13 @@ class SendNewRun:
                 self._skip(row, reason)
                 continue
             words = word_count(row["body"])
+            # the lead's tailored resume when [resume] tailor is on and one passed, else the base resume
+            attachment = resume_versions.for_new_email(self.conn, self.cfg, row["id"])
             msg = build_mime(from_addr=self.address, to=row["email"], subject=row["subject"], body=row["body"],
-                             attachment=resume)
+                             attachment=attachment)
             plan = {"name": row["name"] or row["email"], "company": row["company"], "to": row["email"],
                     "subject": row["subject"], "body": row["body"], "words": words, "draft_id": row["draft_id"],
-                    "attachment": resume.name}
+                    "attachment": attachment.name, "attachment_path": str(attachment)}
             if self.dry_run:
                 self.report.planned.append(plan)
                 self._this_run.append((addresses.norm(row["email"]), row["company"]))
@@ -256,7 +259,7 @@ class SendNewRun:
                 self.report.errors.append(f"{row['company']}: {self.mode} failed after {self.pacer.attempts} tries "
                                           f"({type(err).__name__}: {err})")
                 continue
-            self._record(row, resp, words)
+            self._record(row, resp, words, attachment)
             self._this_run.append((addresses.norm(row["email"]), row["company"]))
             done += 1
             self.report.sent.append(plan)
