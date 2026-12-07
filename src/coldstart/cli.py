@@ -946,6 +946,65 @@ def _resume_show(a, conn, cfg, rc):
     return 0
 
 
+def cmd_source(a, conn):
+    from .resume import bank as B, merge as MG
+    from .sourcing import http, run as SR
+    if (cfg := _cfg_or_exit()) is None:
+        return 2
+    if a.action == "report":
+        SR.print_report(SR.last_report(conn))
+        return 0
+    if (model := _llm_or_exit(cfg, temperature=0.0, seed=cfg["resume"].get("llm_seed"))) is None:
+        return 2
+    rc = cfg["resume"]
+    try:
+        bank = B.eligible(B.load(rc["bank_path"]), MG.load_conflicts(rc["conflicts_path"]))
+    except B.BankError:
+        bank = {"skills": [], "experience": [], "projects": []}
+    from . import queue
+    sources = tuple(a.only) if a.only else ("hn", "ats")
+    print(f"== source run{' (dry run: no paid lookups, nothing written)' if a.dry_run else ''}: {', '.join(sources)}")
+    rep = SR.run(conn, cfg, llm=model, fetch=http.Fetcher(), bank=bank, dry_run=a.dry_run,
+                 check=queue.default_checker(a.bounced), sources=sources)
+    print()
+    SR.print_report(rep)
+    return 0
+
+
+def cmd_watchlist(a, conn):
+    from .sourcing import http, watchlist as W
+    if (cfg := _cfg_or_exit()) is None:
+        return 2
+    path = cfg["sourcing"]["watchlist_file"]
+    companies = W.load(path)
+    fetch = http.Fetcher(timeout=10)
+    if a.action == "list":
+        for c in companies:
+            print(f"  {c['name']:30} {c.get('domain', ''):25} {c.get('ats') or '-':10} {c.get('board_token') or '-'}")
+        print(f"{len(companies)} companies, {sum(1 for c in companies if c.get('ats'))} with a public board")
+        return 0
+    if a.action == "add":
+        if not a.name:
+            print("error: watchlist add <name> --domain d [--ats ...] [--token ...]", file=sys.stderr)
+            return 2
+        e = W.add(companies, a.name, a.domain or "", a.ats, a.token, fetch=fetch)
+        W.save(path, companies)
+        print(f"{e['name']}: " + (f"{e['ats']} board {e['board_token']!r}" if e.get("ats") else
+                                  "no public Greenhouse/Lever/Ashby board found (kept, not polled)"))
+        return 0
+    # seed: every company from the sent / queued history
+    added = 0
+    for name, domain in W.history_companies(conn):
+        if W.find(companies, name):
+            continue
+        e = W.add(companies, name, domain, fetch=fetch, source="history")
+        added += 1
+        print(f"  {name:30} {domain:25} " + (f"{e['ats']}:{e['board_token']}" if e.get("ats") else "no public board"))
+    W.save(path, companies)
+    print(f"added {added} from your history; {sum(1 for c in companies if c.get('ats'))}/{len(companies)} have a board")
+    return 0
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="coldstart")
     p.add_argument("--db", default=None, help="SQLite path (default $COLDSTART_DB or data/coldstart.db)")
@@ -1065,6 +1124,21 @@ def build_parser():
     rs.add_argument("--site", help="suggest: personal site URL")
     rs.add_argument("--linkedin-export", help="suggest: folder of LinkedIn's data export")
     rs.set_defaults(fn=cmd_resume)
+
+    so = sub.add_parser("source", help="find roles + contacts and feed them to `queue add` (component 7)")
+    so.add_argument("action", choices=["run", "report"])
+    so.add_argument("--dry-run", action="store_true", help="no paid lookups; write no prospects or leads")
+    so.add_argument("--only", action="append", choices=["hn", "ats"], help="only this source (repeatable)")
+    so.add_argument("--bounced", default=str(BOUNCED_TXT))
+    so.set_defaults(fn=cmd_source)
+
+    wl = sub.add_parser("watchlist", help="companies whose public job boards `source run` polls")
+    wl.add_argument("action", choices=["add", "seed", "list"])
+    wl.add_argument("name", nargs="?")
+    wl.add_argument("--domain")
+    wl.add_argument("--ats", choices=["greenhouse", "lever", "ashby"])
+    wl.add_argument("--token", help="the board token (probed when not given)")
+    wl.set_defaults(fn=cmd_watchlist)
 
     sc = sub.add_parser("schedule", help="install/uninstall the launchd agent for weekday `coldstart run`s")
     sc.add_argument("action", choices=["install", "uninstall"])

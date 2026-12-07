@@ -18,6 +18,22 @@ DEFAULTS = {
     "pacing": {"min_gap_seconds": 60, "max_gap_seconds": 90, "max_retries": 1},
     "exclude": {"followup_emails": [], "followup_names": [], "followup_domains": []},
     "about": {"facts": []},
+    "sourcing": {
+        "watchlist_file": "config/watchlist.yaml",
+        "fit_order": ["llm inference/serving/infra", "agents/rag/llm apps", "ml evals/mlops/observability",
+                      "document ai/ocr/legal ai", "autonomous vehicles/robotics/rl",
+                      "ai for healthcare/energy/fintech/sports/recsys"],
+        "startup_share": 0.75,
+        "role_keywords": ["ai engineer", "ml engineer", "machine learning", "applied scientist", "llm",
+                          "founding engineer", "data scientist", "software engineer, ai"],
+        "exclude_if_posting_mentions": ["us citizen", "u.s. citizen", "us person", "security clearance", "itar",
+                                        "green card required"],
+        "seniority_max": "mid", "daily_new_prospects": 40,
+        "hn_max_comments": 0,                 # 0 = every top-level comment
+        "exclude_companies": [], "exclude_domains": [],
+    },
+    "contacts": {"providers": ["apollo_saved", "crustdata", "public_page"], "crustdata_daily_credit_cap": 50,
+                 "apollo_require_status": "verified"},
     "first_email": {
         "max_new_per_day": 30, "max_new_per_run": 10, "bounce_window_days": 3, "bounce_threshold": 2,
         "reduced_daily_cap": 10, "company_cooldown_days": 14, "cap_exempt_emails": [],
@@ -73,6 +89,10 @@ def merge(data):
         raise ConfigError(f"resume.renderer must be 'gdocs' or 'typst', not {cfg['resume']['renderer']!r}")
     if cfg["resume"]["gdocs_mailbox"] not in ("personal", "usc"):
         raise ConfigError("resume.gdocs_mailbox must be 'personal' or 'usc'")
+    if cfg["sourcing"]["seniority_max"] not in ("junior", "mid", "senior", "any"):
+        raise ConfigError("sourcing.seniority_max must be junior | mid | senior | any")
+    if not 0 <= float(cfg["sourcing"]["startup_share"]) <= 1:
+        raise ConfigError("sourcing.startup_share must be between 0 and 1")
     if cfg["followup"]["max_followups"] != 1:
         raise ConfigError("only max_followups = 1 is supported")
     return cfg

@@ -1,0 +1,350 @@
+"""Component 7: lead sourcing. Fixture responses for HN Algolia, the three ATS feeds, Apollo and Crustdata;
+a fake fetcher, FakeLLM; no network."""
+import json
+from datetime import date
+
+import pytest
+
+from coldstart import config, queue
+from coldstart.sourcing import ats as A
+from coldstart.sourcing import contacts as CT
+from coldstart.sourcing import hn as HN
+from coldstart.sourcing import run as SR
+from coldstart.sourcing import score as S
+from coldstart.sourcing.http import HTTPError
+from coldstart.sourcing.roles import Role
+from coldstart.store import db
+from coldstart.writer.llm import FakeLLM
+
+TODAY = date(2026, 12, 6)
+
+
+class FakeFetcher:
+    def __init__(self, routes):
+        self.routes, self.calls = routes, []
+
+    def _get(self, url):
+        self.calls.append(url)
+        for k, v in self.routes.items():
+            if url == k or url.startswith(k + "?") or url.rstrip("/") == k.rstrip("/"):
+                if isinstance(v, Exception):
+                    raise v
+                return v
+        raise HTTPError(url, 404)
+
+    def get_json(self, url, params=None, headers=None):
+        return self._get(url)
+
+    def get_text(self, url, params=None, headers=None):
+        return self._get(url)
+
+    def post_json(self, url, body, headers=None):
+        self.calls.append((url, json.dumps(body, sort_keys=True)))
+        v = self.routes.get(url)
+        if v is None:
+            raise HTTPError(url, 404)
+        return v(body) if callable(v) else v
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    c = config.merge({"sourcing": {"watchlist_file": str(tmp_path / "watchlist.yaml"), "daily_new_prospects": 4},
+                      "exclude": {"followup_domains": ["blocked.ai"]}})
+    return c
+
+
+@pytest.fixture
+def conn():
+    c = db.connect(":memory:")
+    db.init_db(c)
+    return c
+
+
+def always_send(email):
+    return {"email": email, "verdict": "SEND", "reasons": [], "mx": None}
+
+
+# ---- HN ----------------------------------------------------------------------------------------------
+
+ACME = ("<p>Acme AI | Founding Engineer, ML Engineer | San Francisco, CA | ONSITE | "
+        "<a href=\"https://acme.ai\">https://acme.ai</a></p><p>We build LLM inference serving for enterprises "
+        "with vLLM and CUDA kernels.</p><p>Email jobs@acme.ai with your resume.</p>")
+BARISTA = "<p>Bean Co | Barista | Portland, OR | We make coffee.</p>"
+OBFUSCATED = ("<p>Zeta Labs | AI Engineer | Remote (US) | <a href=\"https://zeta.dev\">zeta.dev</a></p>"
+              "<p>We build RAG agents. Reach hiring at zeta dot dev.</p>")
+
+
+def hn_routes():
+    return {
+        "https://hn.algolia.com/api/v1/search_by_date": {"hits": [
+            {"title": "Ask HN: Who wants to be hired? (December 2026)", "objectID": "1", "created_at": "2026-12-01"},
+            {"title": "Ask HN: Who is hiring? (December 2026)", "objectID": "42", "created_at": "2026-12-01"}]},
+        "https://hn.algolia.com/api/v1/items/42": {"id": 42, "children": [
+            {"id": 101, "text": ACME, "created_at": "2026-12-01T16:00:00Z"},
+            {"id": 102, "text": BARISTA, "created_at": "2026-12-01T16:01:00Z"},
+            {"id": 103, "text": OBFUSCATED, "created_at": "2026-12-01T16:02:00Z"},
+            {"id": 104, "text": None, "created_at": "2026-12-01T16:03:00Z"}]},
+    }
+
+
+def hn_llm_output():
+    return {"posts": [
+        {"comment_id": "101", "company": "Acme AI", "company_quote": "Acme AI", "domain": "acme.ai",
+         "roles": ["Founding Engineer", "ML Engineer"], "roles_quote": "Founding Engineer, ML Engineer",
+         "location": "San Francisco, CA", "remote": False, "visa_note": "", "posted_email": "jobs@acme.ai",
+         "apply_url": "https://acme.ai", "blurb": "We build LLM inference serving for enterprises with vLLM and CUDA kernels."},
+        {"comment_id": "103", "company": "Zeta Labs", "company_quote": "Zeta Labs", "domain": "zeta.dev",
+         "roles": ["AI Engineer"], "roles_quote": "AI Engineer", "location": "Remote (US)", "remote": True,
+         "visa_note": "", "posted_email": "hiring@zeta.dev",            # obfuscated in the text: must be dropped
+         "apply_url": "", "blurb": "We build RAG agents."}]}
+
+
+def test_hn_parser_extracts_company_roles_and_email_with_quotes_and_drops_non_matching(cfg):
+    llm = FakeLLM(hn_llm_output())
+    roles, stats = HN.fetch_roles(FakeFetcher(hn_routes()), llm, cfg["sourcing"]["role_keywords"], out=lambda *_: None)
+    assert stats["thread"] == "Ask HN: Who is hiring? (December 2026)" and stats["comments"] == 3
+    assert stats["keyword_matches"] == 2                             # the barista comment never reaches the LLM
+    assert "Bean Co" not in llm.calls[0]["user"]
+    acme, zeta = roles
+    assert (acme.company, acme.title, acme.domain, acme.posted_email) == ("Acme AI", "Founding Engineer", "acme.ai",
+                                                                          "jobs@acme.ai")
+    assert acme.quotes["company"] == "Acme AI" and acme.quotes["roles"] == "Founding Engineer, ML Engineer"
+    assert acme.url == "https://news.ycombinator.com/item?id=101" and "LLM inference serving" in acme.description
+    assert acme.quotes["blurb"].startswith("We build LLM inference")
+    assert zeta.posted_email == "" and zeta.remote is True           # "zeta dot dev" is never turned into an address
+
+
+def test_hn_post_whose_company_or_roles_are_not_verbatim_is_dropped(cfg):
+    out = hn_llm_output()
+    out["posts"][0]["company_quote"] = "Acme Artificial Intelligence"
+    roles, stats = HN.fetch_roles(FakeFetcher(hn_routes()), FakeLLM(out), cfg["sourcing"]["role_keywords"],
+                                  out=lambda *_: None)
+    assert [r.company for r in roles] == ["Zeta Labs"] and ("101", "not_verbatim") in stats["dropped"]
+
+
+# ---- ATS feeds ----------------------------------------------------------------------------------------
+
+GREENHOUSE = {"jobs": [{"title": "Machine Learning Engineer", "location": {"name": "New York, NY"},
+                        "absolute_url": "https://boards.greenhouse.io/acme/jobs/1",
+                        "content": "&lt;p&gt;Build &lt;b&gt;LLM&lt;/b&gt; evals.&lt;/p&gt;",
+                        "updated_at": "2026-12-02T10:00:00-05:00", "first_published": "2026-11-30T10:00:00-05:00"}]}
+LEVER = [{"text": "AI Engineer", "categories": {"location": "Remote - US"}, "hostedUrl": "https://jobs.lever.co/acme/2",
+          "descriptionPlain": "Agents and RAG.", "lists": [{"text": "You have", "content": "<li>Python</li>"}],
+          "createdAt": 1764979200000, "workplaceType": "remote"}]
+ASHBY = {"jobs": [{"title": "Applied Scientist", "location": "San Francisco", "isRemote": False,
+                   "jobUrl": "https://jobs.ashbyhq.com/acme/3", "descriptionPlain": "Inference at scale.",
+                   "publishedAt": "2026-12-01T00:00:00.000Z", "isListed": True,
+                   "secondaryLocations": [{"location": "Seattle"}]}]}
+
+
+def test_each_ats_feed_normalizes_to_role():
+    g, = A.greenhouse(GREENHOUSE, "Acme", "acme.ai")
+    assert (g.title, g.location, g.url, g.posted_at, g.ats) == ("Machine Learning Engineer", "New York, NY",
+                                                                 "https://boards.greenhouse.io/acme/jobs/1",
+                                                                 "2026-11-30", "greenhouse")
+    assert g.description == "Build LLM evals." and g.domain == "acme.ai" and g.source == "ats"
+    lv, = A.lever(LEVER, "Acme")
+    assert (lv.title, lv.location, lv.remote, lv.posted_at) == ("AI Engineer", "Remote - US", True, "2025-12-06")
+    assert "Agents and RAG." in lv.description and "Python" in lv.description
+    a, = A.ashby(ASHBY, "Acme")
+    assert (a.title, a.location, a.url, a.posted_at) == ("Applied Scientist", "San Francisco, Seattle",
+                                                         "https://jobs.ashbyhq.com/acme/3", "2026-12-01")
+
+
+def test_ats_detection_probes_the_three_public_apis():
+    f = FakeFetcher({"https://api.lever.co/v0/postings/acme": LEVER})
+    assert A.detect(f, "Acme AI", "acme.ai") == ("lever", "acme")
+    assert A.detect(FakeFetcher({}), "Nobody", "nobody.io") == (None, None)
+
+
+# ---- filtering ---------------------------------------------------------------------------------------
+
+def role(**kw):
+    base = dict(company="Acme AI", title="ML Engineer", source="ats", location="San Francisco, CA",
+                description="We build LLM inference.", posted_at="2026-12-01", domain="acme.ai")
+    base.update(kw)
+    return Role(**base)
+
+
+def test_filters_record_their_reasons(conn, cfg):
+    roles = [role(description="US citizenship required for this role."),
+             role(company="B", title="Senior Staff ML Engineer"),
+             role(company="C", location="London, UK"),
+             role(company="D", location="Remote (anywhere)", remote=True),
+             role(company="E", domain="blocked.ai"),
+             role(company="Rejected Co"),
+             role(company="F")]
+    cfg["sourcing"]["exclude_companies"] = ["Rejected Co"]
+    kept, dropped = S.filter_roles(conn, cfg, roles, TODAY)
+    why = {r.company: reason for r, reason in dropped}
+    assert why["Acme AI"] == "posting mentions 'us citizen'"
+    assert why["B"].startswith("seniority:") and why["C"].startswith("location:")
+    assert why["E"] == "excluded: domain blocked.ai" and why["Rejected Co"] == "excluded: company Rejected Co"
+    assert [r.company for r in kept] == ["D", "F"]
+
+
+def test_companies_already_in_the_db_are_dropped(conn, cfg):
+    conn.execute("INSERT INTO contacts(email, company) VALUES ('jo@acme.ai', 'Acme AI')")
+    conn.execute("""INSERT INTO leads(company, contact_id, origin, mailbox, state, created_at, updated_at)
+                    VALUES ('Acme AI', 1, 'cold', 'personal', 'new', '2026-12-01', '2026-12-01')""")
+    kept, dropped = S.filter_roles(conn, cfg, [role(), role(company="Acme Inc.", domain="acme.ai")], TODAY)
+    assert kept == [] and all(r.startswith("in_db: already lead #1") for _, r in dropped)
+
+
+# ---- scoring -------------------------------------------------------------------------------------------
+
+BANK = {"skills": [{"name": "Python", "level": "proficient"}, {"name": "vLLM", "level": "proficient"},
+                   {"name": "Rust", "level": "familiar"}],
+        "experience": [{"id": "x", "bullets": [{"id": "x1", "text": "Built **LLM** inference with CUDA and PyTorch"}]}],
+        "projects": []}
+
+
+def fit_llm(cats):
+    def answer(system, user):
+        return {"roles": [{"id": k, "category": c, "quote": q} for k, (c, q) in cats.items()]}
+    return FakeLLM(answer)
+
+
+def test_scoring_is_deterministic_and_explainable(cfg):
+    rs = [role(company="A", description="We serve LLM inference with vLLM and CUDA. Rust is a plus.", startup=True),
+          role(company="B", description="Recommendation systems for sports fans in Python.", source="ats"),
+          role(company="C", description="We sell shoes.")]
+    cats = {"0": ("llm inference/serving/infra", "We serve LLM inference"),
+            "1": ("ai for healthcare/energy/fintech/sports/recsys", "Recommendation systems for sports fans"),
+            "2": ("none", "")}
+    a = S.score_roles(fit_llm(cats), rs, BANK, cfg, TODAY)
+    b = S.score_roles(fit_llm(cats), rs, BANK, cfg, TODAY)
+    assert [(s.role.company, s.score, s.parts) for s in a] == [(s.role.company, s.score, s.parts) for s in b]
+    top = a[0]
+    assert top.role.company == "A"
+    p = top.parts
+    assert p["fit"] == 1.0 and p["fit_category"] == "llm inference/serving/infra"
+    assert set(p["matched_terms"]) >= {"cuda", "vllm", "llm"} and "rust" not in p["matched_terms"]   # familiar
+    assert p["startup_bonus"] == 0.10 and p["recency_bonus"] == 0.05
+    assert p["total"] == round(min(1.0, p["fit"] * p["evidence"] + 0.15), 4) == top.score
+    assert next(s for s in a if s.role.company == "B").parts["fit"] == round(1 - 5 / 6, 3)
+    assert next(s for s in a if s.role.company == "C").score <= 0.05 + 1e-9
+    # a category without a verbatim quote counts as none
+    bad = S.score_roles(fit_llm({"0": ("llm inference/serving/infra", "made-up words")}), rs[:1], BANK, cfg, TODAY)
+    assert bad[0].parts["fit_category"] == "none" and bad[0].parts["fit"] == 0.0
+
+
+def test_startup_share_is_respected_in_the_final_queue():
+    def sc(name, score, startup):
+        return S.Scored(role(company=name), score, {}, startup=startup)
+    pool = [sc(f"S{i}", 0.9 - i / 100, True) for i in range(5)] + [sc(f"O{i}", 0.95 - i / 100, False) for i in range(5)]
+    chosen = S.pick(pool, 4, 0.75)
+    assert sum(s.startup for s in chosen) == 3 and len(chosen) == 4
+    assert {s.role.company for s in chosen if not s.startup} == {"O0"}
+    few = S.pick([sc("S0", 0.5, True)] + [sc(f"O{i}", 0.6, False) for i in range(5)], 4, 0.75)
+    assert len(few) == 4 and sum(s.startup for s in few) == 1          # topped up from the others
+
+
+# ---- contacts ------------------------------------------------------------------------------------------
+
+def test_apollo_guessed_or_extrapolated_email_is_refused():
+    f = FakeFetcher({"https://api.apollo.io/api/v1/contacts/search": {"contacts": [
+        {"name": "Gail Guess", "title": "Recruiter", "email": "gail@acme.ai", "email_status": "guessed"},
+        {"name": "Ext Ra", "title": "Recruiter", "email": "ext@acme.ai", "email_status": "extrapolated"},
+        {"name": "Vera Fied", "title": "Technical Recruiter", "email": "vera@acme.ai", "email_status": "verified"}]}})
+    ok, refused = CT.apollo_saved(f, "key", "Acme AI", "acme.ai")
+    assert [c.email for c in ok] == ["vera@acme.ai"] and ok[0].email_status == "verified"
+    assert refused == [("gail@acme.ai", "apollo email_status guessed"), ("ext@acme.ai", "apollo email_status extrapolated")]
+
+
+def test_public_page_accepts_only_literal_on_page_addresses_and_never_constructs_one():
+    f = FakeFetcher({
+        "https://acme.ai": "<html><body>Write to <a href='mailto:press@othermail.com'>press</a></body></html>",
+        "https://acme.ai/careers": "<p>We're hiring! Reach recruiting at acme dot ai or "
+                                   "<a href='mailto:careers@acme.ai?subject=hi'>apply</a>.</p>",
+        "https://acme.ai/team": "<li>Jane Doe, CTO</li><li>John Roe, Head of Talent</li>"})
+    ok, refused = CT.public_page(f, "acme.ai")
+    assert [(c.email, c.source) for c in ok] == [("careers@acme.ai", "https://acme.ai/careers")]
+    assert refused == [("press@othermail.com", "not at acme.ai")]
+    assert not any(c.email.startswith(("jane", "john", "recruiting")) for c in ok)   # names on a page != addresses
+    posted, _ = CT.public_page(FakeFetcher({}), "", posted_email="founder@gmail.com",
+                               posted_url="https://news.ycombinator.com/item?id=9")
+    assert posted[0].email_status == "published" and posted[0].source.endswith("id=9")
+
+
+def test_preference_recruiter_over_founder_over_eng_lead_over_careers(cfg):
+    f = FakeFetcher({"https://api.apollo.io/api/v1/contacts/search": {"contacts": [
+        {"name": "Ann", "title": "CTO & Co-founder", "email": "ann@acme.ai", "email_status": "verified"},
+        {"name": "Bo", "title": "Engineering Manager", "email": "bo@acme.ai", "email_status": "verified"}]},
+        "https://acme.ai/careers": "<a href='mailto:careers@acme.ai'>x</a>"})
+    c, _ = CT.find_contact(f, cfg, role(), startup=True, check=always_send, env={"APOLLO_API_KEY": "k"})
+    assert (c.email, c.rank, c.kind) == ("ann@acme.ai", 2, "engineer")
+    c, _ = CT.find_contact(f, cfg, role(), startup=False, check=always_send, env={"APOLLO_API_KEY": "k"})
+    assert c.email == "ann@acme.ai" or c.email == "bo@acme.ai"           # founder ranks with eng leads at non-startups
+    f.routes["https://api.apollo.io/api/v1/contacts/search"]["contacts"].append(
+        {"name": "Rae", "title": "Talent Partner", "email": "rae@acme.ai", "email_status": "verified"})
+    c, _ = CT.find_contact(f, cfg, role(), startup=True, check=always_send, env={"APOLLO_API_KEY": "k"})
+    assert (c.email, c.rank, c.kind) == ("rae@acme.ai", 1, "recruiter")
+    rejected, notes = CT.find_contact(f, cfg, role(), startup=True, env={"APOLLO_API_KEY": "k"},
+                                      check=lambda e: {"verdict": "REJECT", "reasons": ["no_mx"]})
+    assert rejected is None and any("checker REJECT" in n for n in notes)
+
+
+def test_crustdata_cap_stops_further_lookups_that_day(conn, cfg):
+    cfg["contacts"]["crustdata_daily_credit_cap"] = 2
+    cfg["contacts"]["providers"] = ["crustdata"]
+    search = "https://api.crustdata.com/screener/person/search"
+    f = FakeFetcher({search: {"profiles": [{"name": "Rae", "title": "Recruiter",
+                                            "linkedin_profile_url": "https://linkedin.com/in/rae"}]},
+                     "https://api.crustdata.com/screener/person/enrich": [
+                         {"business_email": ["rae@acme.ai"], "business_email_verified": True}]})
+    credits = CT.Credits(conn, "crustdata", 2, TODAY)
+    c, _ = CT.find_contact(f, cfg, role(), startup=True, credits=credits, check=always_send,
+                           env={"CRUSTDATA_API_KEY": "k"})
+    assert c.email == "rae@acme.ai" and credits.used == 2
+    n_calls = len(f.calls)
+    c2, notes = CT.find_contact(f, cfg, role(company="Beta", domain="beta.ai"), startup=True, credits=credits,
+                                check=always_send, env={"CRUSTDATA_API_KEY": "k"})
+    assert c2 is None and len(f.calls) == n_calls and any("2/2 credits used today" in n for n in notes)
+    assert CT.Credits(conn, "crustdata", 2, TODAY).used == 2                    # persisted for the day
+    assert CT.Credits(conn, "crustdata", 2, date(2026, 12, 7)).used == 0        # a new day starts at 0
+
+
+# ---- end to end: prospects through queue add --------------------------------------------------------------
+
+def test_accepted_prospects_pass_through_queue_add_and_a_duplicate_is_refused(conn, cfg):
+    routes = hn_routes()
+    routes["https://acme.ai/careers"] = "<p><a href='mailto:careers@acme.ai'>careers@acme.ai</a></p>"
+    cats = {"0": ("llm inference/serving/infra", "We build LLM inference serving"),
+            "1": ("agents/rag/llm apps", "We build RAG agents.")}
+    llm = FakeLLM(hn_llm_output(), lambda s, u: {"roles": [{"id": k, "category": c, "quote": q} for k, (c, q) in cats.items()]})
+    llm.responses = [hn_llm_output(), lambda s, u: {"roles": [{"id": k, "category": c, "quote": q}
+                                                              for k, (c, q) in cats.items()]}]
+    rep = SR.run(conn, cfg, llm=llm, fetch=FakeFetcher(routes), bank=BANK, dry_run=False, today=TODAY,
+                 check=always_send, env={}, out=lambda *_: None, sources=("hn",))
+    assert rep["queue"] == {"queued": 1, "refused": 0}
+    lead = conn.execute("SELECT l.*, c.email, c.verified_via FROM leads l JOIN contacts c ON c.id = l.contact_id").fetchone()
+    assert (lead["company"], lead["email"], lead["state"], lead["verified_via"]) == ("Acme AI", "jobs@acme.ai",
+                                                                                     "verified", "checker")
+    assert "LLM inference serving" in lead["company_context"] and lead["recipient_kind"] == "recruiter"
+    p = conn.execute("SELECT * FROM prospects WHERE status = 'queued'").fetchone()
+    assert p["email_status"] == "published" and p["email_source"].endswith("item?id=101")
+    assert json.loads(p["score_json"])["fit_category"] == "llm inference/serving/infra"
+    z = conn.execute("SELECT * FROM prospects WHERE company = 'Zeta Labs'").fetchone()
+    assert z["status"] == "rejected" and z["reject_reason"].startswith("no contact")
+    # the same address again: queue add refuses it as a duplicate
+    row = {"company": "Acme Two", "email": "jobs@acme.ai", "email_status": "published",
+           "email_source": "https://acme.ai/careers", "recipient_kind": "recruiter"}
+    reason, _ = queue.precheck(conn, cfg, row, check=always_send, today=TODAY)
+    assert reason.startswith("already in the DB as jobs@acme.ai")
+    assert queue.precheck(conn, cfg, {**row, "email": "x@acme2.ai", "email_source": ""}, check=always_send,
+                          today=TODAY)[0].startswith("a published address needs email_source")
+    report = SR.last_report(conn)
+    assert report["contacts"]["found"] == 1 and report["top"][0]["company"] == "Acme AI"
+
+
+def test_a_dry_run_writes_no_prospects_or_leads_and_spends_nothing(conn, cfg):
+    llm = FakeLLM(hn_llm_output(), {"roles": []})
+    llm.responses = [hn_llm_output(), {"roles": []}]
+    SR.run(conn, cfg, llm=llm, fetch=FakeFetcher(hn_routes()), bank=BANK, dry_run=True, today=TODAY,
+           check=always_send, env={"APOLLO_API_KEY": "k", "CRUSTDATA_API_KEY": "k"}, out=lambda *_: None,
+           sources=("hn",))
+    assert conn.execute("SELECT count(*) FROM prospects").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM leads").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM sourcing_credits").fetchone()[0] == 0
+    assert SR.last_report(conn)["dry_run"] is True

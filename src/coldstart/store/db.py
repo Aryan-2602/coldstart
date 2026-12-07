@@ -97,9 +97,40 @@ def _v7_gdocs(conn):
     conn.execute(BASE_CHECKS_SQL)
 
 
+SOURCING_SQL = ["""CREATE TABLE IF NOT EXISTS prospects (
+    id             INTEGER PRIMARY KEY,
+    company        TEXT NOT NULL,
+    domain         TEXT,
+    role_title     TEXT,
+    role_url       TEXT,
+    source         TEXT NOT NULL CHECK (source IN ('hn', 'ats')),
+    score          REAL,
+    score_json     TEXT,
+    contact_name   TEXT,
+    contact_title  TEXT,
+    contact_email  TEXT,
+    email_source   TEXT,
+    email_status   TEXT,
+    company_context TEXT,
+    status         TEXT NOT NULL CHECK (status IN ('new', 'queued', 'rejected')),
+    reject_reason  TEXT,
+    found_at       TEXT NOT NULL,
+    lead_id        INTEGER REFERENCES leads(id))""",
+    """CREATE TABLE IF NOT EXISTS sourcing_credits (
+    day TEXT NOT NULL, provider TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, provider))""",
+    """CREATE TABLE IF NOT EXISTS source_runs (
+    id INTEGER PRIMARY KEY, at TEXT NOT NULL, dry_run INTEGER NOT NULL, report_json TEXT NOT NULL)"""]
+
+
+def _v8_sourcing(conn):
+    """Component 7: prospects found by `coldstart source run`, paid-lookup credits per day, run reports."""
+    for sql in SOURCING_SQL:
+        conn.execute(sql)
+
+
 # version -> migration that brings the DB from version-1 to version
 MIGRATIONS = {2: _v2_gmail, 3: _v3_writer, 4: _v4_draft_error_status, 5: _v5_draft_superseded_status,
-              6: _v6_resume_versions, 7: _v7_gdocs}
+              6: _v6_resume_versions, 7: _v7_gdocs, 8: _v8_sourcing}
 LATEST = max(MIGRATIONS)
 
 

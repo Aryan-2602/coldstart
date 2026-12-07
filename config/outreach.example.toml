@@ -89,3 +89,23 @@ model_env = "GEMINI_MODEL"      # the model name is read from this environment v
 key_env = "GEMINI_API_KEY"
 temperature = 0.4
 max_rewrites = 2
+
+[sourcing]
+# component 7: `coldstart source run` finds roles (HN Who's Hiring + the watchlist's job boards),
+# scores them and feeds the best into `queue add` (which still enforces every intake rule)
+watchlist_file = "config/watchlist.yaml"     # companies to poll: {name, domain, ats: greenhouse|lever|ashby, board_token}
+fit_order = ["llm inference/serving/infra", "agents/rag/llm apps", "ml evals/mlops/observability",
+             "document ai/ocr/legal ai", "autonomous vehicles/robotics/rl", "ai for healthcare/energy/fintech/sports/recsys"]
+startup_share = 0.75                         # target share of startups in each day's queue
+role_keywords = ["ai engineer","ml engineer","machine learning","applied scientist","llm","founding engineer","data scientist","software engineer, ai"]
+exclude_if_posting_mentions = ["us citizen", "u.s. citizen", "us person", "security clearance", "itar", "green card required"]
+seniority_max = "mid"                        # skip senior/staff/principal/lead/manager titles
+daily_new_prospects = 40
+hn_max_comments = 0                          # 0 = every top-level comment of the thread
+exclude_companies = []                       # never source these
+exclude_domains = []
+
+[contacts]
+providers = ["apollo_saved", "crustdata", "public_page"]   # tried in order; each only if its key is set
+crustdata_daily_credit_cap = 50
+apollo_require_status = "verified"

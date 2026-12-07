@@ -104,6 +104,34 @@ CREATE TABLE IF NOT EXISTS resume_base_checks (
 );
 CREATE INDEX IF NOT EXISTS idx_resume_versions_lead ON resume_versions(lead_id, status);
 
+-- component 7: lead sourcing
+CREATE TABLE IF NOT EXISTS prospects (
+    id             INTEGER PRIMARY KEY,
+    company        TEXT NOT NULL,
+    domain         TEXT,
+    role_title     TEXT,
+    role_url       TEXT,
+    source         TEXT NOT NULL CHECK (source IN ('hn', 'ats')),
+    score          REAL,
+    score_json     TEXT,
+    contact_name   TEXT,
+    contact_title  TEXT,
+    contact_email  TEXT,
+    email_source   TEXT,
+    email_status   TEXT,
+    company_context TEXT,
+    status         TEXT NOT NULL CHECK (status IN ('new', 'queued', 'rejected')),
+    reject_reason  TEXT,
+    found_at       TEXT NOT NULL,
+    lead_id        INTEGER REFERENCES leads(id)
+);
+CREATE TABLE IF NOT EXISTS sourcing_credits (
+    day TEXT NOT NULL, provider TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, provider)
+);
+CREATE TABLE IF NOT EXISTS source_runs (
+    id INTEGER PRIMARY KEY, at TEXT NOT NULL, dry_run INTEGER NOT NULL, report_json TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_leads_state_next ON leads(state, next_action_at);
 CREATE INDEX IF NOT EXISTS idx_events_lead ON events(lead_id);
 

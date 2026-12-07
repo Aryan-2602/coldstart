@@ -17,7 +17,7 @@ gate before anything is sent.
 | 4 | **Follow-up sender** — one in-thread nudge 7+ days after a cold email (resume attached), fresh-thread check before every send, lint-gated template text, paced sends, daily report, launchd schedule | ✅ v0 |
 | 5 | **First-email writer + critic + sender** — code writes the fixed lines, an LLM writes only a cited middle, a rules → grounding → LLM-judge critic with up to 2 rewrites, Apollo intake, capped and de-duplicated sending | ✅ v0 |
 | 6 | **Resume tailor** — selection and light rephrasing from a reviewed bullet bank (never generation), title/number/term/skill checks plus a meaning judge, rendered by editing a copy of the original Google Doc (identical format, fidelity-checked, 1 page), the same file attached to the first email and its follow-up | ✅ v0 |
-| 7 | **Sourcer + enricher** — HN Who's Hiring, Ashby/Greenhouse/Lever, contact lookup | ⏳ |
+| 7 | **Lead sourcing** — HN Who's Hiring (LLM structures, code verifies verbatim), Greenhouse/Lever/Ashby boards, seniority/visa/location/company filters, explainable fit × evidence score, one contact per company (Apollo verified → Crustdata with a daily credit cap → literal on-page addresses), fed into `queue add` | ✅ v0 |
 | 8 | **Orchestration** — LangGraph graph with an approval interrupt | ⏳ |
 | 9 | **Dashboard + evals** — reply rate by source, rubric pass rate, resume grounding | ⏳ |
 
@@ -58,6 +58,11 @@ coldstart resume suggest --github you --site https://you.dev   # proposals -> re
 coldstart resume tailor 42 --jd jd.txt   # -> resume/out/<company>_<date>.pdf
 coldstart resume show 42           # diff vs. the base resume, titles, gaps
 coldstart schedule install         # launchd: weekdays at run_hours:run_minute (uninstall to stop)
+coldstart watchlist seed           # companies from your history -> config/watchlist.yaml (probes their job boards)
+coldstart watchlist add "Acme AI" --domain acme.ai   # auto-detects Greenhouse / Lever / Ashby
+coldstart source run --dry-run     # HN + boards -> filter -> score -> contacts; no paid lookups, nothing written
+coldstart source run               # ... and `queue add` the accepted prospects as verified leads
+coldstart source report            # counts by source and drop reason, top 20 with score breakdowns, credits
 pytest
 ```
 
@@ -247,6 +252,35 @@ gap and never added.
 Google Docs access: enable the **Google Docs API** and **Google Drive API** in the same Cloud project,
 then `coldstart auth <mailbox> --scopes resume` (the mailbox that owns the resume doc). This adds
 `documents` and `drive` to the existing Gmail token; running `coldstart auth` later keeps them.
+
+## How leads are sourced (component 7)
+
+`coldstart source run` finds open roles and one contact per company and hands them to `queue add`
+(component 5), which still enforces every intake rule: verified/published address, no duplicate,
+company cooldown, exclusions and the component 1 checker. It never sends anything.
+
+1. **Roles.** The latest "Ask HN: Who is hiring?" (HN Algolia API): comments that mention a
+   `role_keywords` entry go to the LLM (temperature 0), which only *structures* them; code keeps a field
+   only if its quote is verbatim in the comment, and an email only if that exact address is written in
+   it (an obfuscated "jobs at acme dot com" is never turned into one). Plus every company in
+   `config/watchlist.yaml` with a public Greenhouse / Lever / Ashby board (`watchlist add` probes the
+   three APIs; `watchlist seed` adds the companies from your history).
+2. **Filters**, each recorded with its reason: titles above `seniority_max`, postings that mention an
+   `exclude_if_posting_mentions` phrase (the phrase is recorded), non-US locations unless remote for the
+   US/anywhere, excluded companies/domains, the 14-day company cooldown, and companies already in the DB.
+3. **Score** = fit × evidence + startup + recency, stored per role: the LLM's `fit_order` category
+   (with a verbatim quote; the first category = 1.0, stepping down), × 0.25 + 0.75 × the share of the
+   posting's tech terms your approved bullets and skills also name, + 0.10 for a startup, + 0.05 if
+   posted in the last 14 days.
+4. **Contacts** for the best role per company, `startup_share` of `daily_new_prospects` from startups:
+   Apollo saved contacts (verified only), Crustdata people search + enrichment (verified only, stops at
+   `crustdata_daily_credit_cap` credits a day), then the company's own careers/team/contact pages
+   (addresses literally on the page at its domain, or posted in the HN comment; the URL is recorded).
+   Preference: recruiter/talent > founder/CTO at a startup > engineering lead > careers@. Then the
+   component 1 checker.
+5. **Output**: `prospects` rows (score breakdown, contact, email source, the posting text as
+   `company_context` for component 5's grounding), and the accepted ones go through `queue add`. A dry
+   run makes no paid lookups and writes no prospects or leads, only the run report.
 
 ## Follow-ups (component 4)
 

@@ -2,7 +2,8 @@
 
 Columns: name, first_name, title, company, email, email_status, recipient_kind, company_context,
 source, notes. A row is refused (with the reason) unless:
-  - Apollo email_status is 'verified' (never send unverified/extrapolated/guessed addresses)
+  - email_status is 'verified' (Apollo / Crustdata; never unverified/extrapolated/guessed), or
+    'published' with an email_source URL (the address is literally on that page / posting)
   - recipient_kind is engineer | recruiter | vc | nontech_recruiter (blank = recruiter)
   - no [exclude] rule matches its email, domain or name
   - the address (dot-insensitive) isn't already in the DB
@@ -63,29 +64,44 @@ def existing_contact(conn, email):
     return None
 
 
-def add_row(conn, cfg, row, *, check, today, mailbox):
+def precheck(conn, cfg, row, *, check, today):
+    """Every intake rule, read-only: (reason refused or None, checker result or None)."""
     email = (row.get("email") or "").strip()
     company = (row.get("company") or "").strip()
     if not email or not company:
-        return "email and company are required"
+        return "email and company are required", None
     status = (row.get("email_status") or "").strip().lower()
-    if status != "verified":
-        return f"Apollo status {status or 'missing'}: never send unverified/extrapolated"
+    if status == "published":
+        if not (row.get("email_source") or "").strip():
+            return "a published address needs email_source (the page or posting it is on)", None
+    elif status != "verified":
+        return f"Apollo status {status or 'missing'}: never send unverified/extrapolated", None
     kind = (row.get("recipient_kind") or "").strip().lower() or "recruiter"
     if kind not in KINDS:
-        return f"unknown recipient_kind {kind!r} (use {', '.join(KINDS)})"
+        return f"unknown recipient_kind {kind!r} (use {', '.join(KINDS)})", None
     reason = excluded({"email": email, "name": row.get("name"), "company": company}, cfg)
     if reason:
-        return reason
+        return reason, None
     if (r := existing_contact(conn, email)):
-        return f"already in the DB as {r['email']}" + (f" (lead #{r['lead_id']}, {r['state']})" if r["lead_id"] else "")
+        return f"already in the DB as {r['email']}" + (f" (lead #{r['lead_id']}, {r['state']})" if r["lead_id"] else ""), None
     days = cfg["first_email"]["company_cooldown_days"]
     if (r := recent_company_contact(conn, company, email, today - timedelta(days=days))):
         return (f"company cooldown: {r['email']} ({r['company']}) was emailed {r['last_sent'][:10]}, "
-                f"within {days} days")
+                f"within {days} days"), None
     result = check(email)
     if result["verdict"] != "SEND":
-        return f"checker {result['verdict']}: {', '.join(result['reasons']) or 'no reason given'}"
+        return f"checker {result['verdict']}: {', '.join(result['reasons']) or 'no reason given'}", result
+    return None, result
+
+
+def add_row(conn, cfg, row, *, check, today, mailbox):
+    reason, result = precheck(conn, cfg, row, check=check, today=today)
+    if reason:
+        return reason
+    email = (row.get("email") or "").strip()
+    company = (row.get("company") or "").strip()
+    status = (row.get("email_status") or "").strip().lower()
+    kind = (row.get("recipient_kind") or "").strip().lower() or "recruiter"
     now = datetime.now().isoformat(timespec="seconds")
     with conn:
         cid = conn.execute(
@@ -101,7 +117,9 @@ def add_row(conn, cfg, row, *, check, today, mailbox):
              (row.get("notes") or "").strip() or None, kind,
              (row.get("company_context") or "").strip() or None, now, now)).lastrowid
         conn.execute("INSERT INTO events(lead_id, type, at, detail) VALUES (?, 'note', ?, ?)",
-                     (lid, now, json.dumps({"verified": "checker", "apollo": "verified",
+                     (lid, now, json.dumps({"verified": "checker", "email_status": status,
+                                            **({"apollo": "verified"} if status == "verified" else {}),
+                                            **({"email_source": row["email_source"]} if row.get("email_source") else {}),
                                             "checker": {k: result[k] for k in ("verdict", "reasons", "mx")}})))
     return lid
 

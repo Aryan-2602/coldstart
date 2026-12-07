@@ -1,0 +1,221 @@
+"""`coldstart source run [--dry-run]` and `coldstart source report`.
+
+fetch (HN + watchlist boards) -> filter -> score -> contacts for the best roles (up to
+daily_new_prospects, startup_share of them startups) -> prospects -> `queue add` (component 5 intake:
+verification, duplicates, cooldowns, exclusions). A dry run spends no paid-lookup credits and writes no
+prospects or leads: it records only the run's report (source_runs), which `source report` shows.
+"""
+import json
+from collections import Counter
+from datetime import date, datetime
+
+from .. import queue as Q
+from . import ats as A
+from . import contacts as CT
+from . import hn as HN
+from . import score as S
+from . import watchlist as W
+
+
+def board_roles(fetch, cfg, out=print):
+    roles, stats = [], {"companies": 0, "boards_ok": 0, "boards_failed": [], "postings": 0}
+    kw = cfg["sourcing"]["role_keywords"]
+    for c in W.load(cfg["sourcing"]["watchlist_file"]):
+        if not c.get("ats") or not c.get("board_token"):
+            continue
+        stats["companies"] += 1
+        try:
+            rs = A.fetch_board(fetch, c["ats"], c["board_token"], c["name"], c.get("domain", ""))
+        except Exception as e:                           # one dead board doesn't stop the run
+            stats["boards_failed"].append(f"{c['name']}: {type(e).__name__}")
+            continue
+        stats["boards_ok"] += 1
+        stats["postings"] += len(rs)
+        for r in rs:
+            r.startup = c.get("startup")
+            r.employees = c.get("employees")
+            if HN.matches_keywords(r.title, kw):
+                roles.append(r)
+    out(f"  boards: {stats['boards_ok']}/{stats['companies']} polled, {stats['postings']} postings, "
+        f"{len(roles)} matching a role keyword")
+    return roles, stats
+
+
+def recipient_kind(contact):
+    return contact.kind if contact.kind in ("engineer", "recruiter") else "recruiter"
+
+
+def row_for(s, c):
+    r = s.role
+    return {"name": c.name, "first_name": (c.name or "").split(" ")[0], "title": c.title, "company": r.company,
+            "email": c.email, "email_status": c.email_status, "email_source": c.source if c.email_status == "published"
+            else "", "recipient_kind": recipient_kind(c), "company_context": r.description,
+            "source": f"sourcing:{r.source}" + (f":{r.ats}" if r.ats else ""), "notes": r.url}
+
+
+def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, env=None, out=print,
+        sources=("hn", "ats")):
+    today = today or date.today()
+    sc = cfg["sourcing"]
+    rep = {"at": datetime.now().isoformat(timespec="seconds"), "dry_run": dry_run, "sources": {}, "found": {},
+           "dropped": {}, "drop_examples": {}, "top": [], "contacts": {}, "queue": {}, "credits": {}}
+    roles = []
+    if "hn" in sources:
+        try:
+            r, st = HN.fetch_roles(fetch, llm, sc["role_keywords"], sc.get("hn_max_comments") or None, out=out)
+            roles += r
+            rep["sources"]["hn"] = {k: v for k, v in st.items() if k != "dropped"} | {
+                "llm_dropped": dict(Counter(x[1] for x in st["dropped"]))}
+        except Exception as e:
+            rep["sources"]["hn"] = {"error": f"{type(e).__name__}: {e}"}
+            out(f"  hn: failed: {e}")
+    if "ats" in sources:
+        r, st = board_roles(fetch, cfg, out=out)
+        roles += r
+        rep["sources"]["ats"] = st
+    rep["found"] = dict(Counter(r.source for r in roles))
+    kept, dropped = S.filter_roles(conn, cfg, roles, today)
+    for r, why in dropped:
+        k = why.split(":")[0]
+        rep["dropped"][k] = rep["dropped"].get(k, 0) + 1
+        rep["drop_examples"].setdefault(k, [])
+        if len(rep["drop_examples"][k]) < 5:
+            rep["drop_examples"][k].append(f"{r.company} — {r.title}: {why}")
+    out(f"  {len(roles)} roles, {len(dropped)} dropped, {len(kept)} kept; scoring...")
+    scored = S.score_roles(llm, kept, bank, cfg, today)
+    best = S.best_per_company([s for s in scored if s.score > 0])
+    rep["scored"] = len(scored)
+    rep["zero_fit"] = sum(1 for s in scored if s.score == 0)
+    for s in best[:20]:
+        rep["top"].append({"company": s.role.company, "title": s.role.title, "source": s.role.source,
+                           "url": s.role.url, "score": s.score, "parts": {k: s.parts[k] for k in (
+                               "fit_category", "fit", "fit_quote", "overlap", "matched_terms", "evidence",
+                               "startup_basis", "startup_bonus", "recency_bonus")}})
+    # contacts: walk startups and others separately so the queue keeps startup_share
+    n = sc["daily_new_prospects"]
+    want_s = round(n * sc["startup_share"])
+    credits = CT.Credits(conn, "crustdata", cfg["contacts"]["crustdata_daily_credit_cap"], today, dry_run)
+    accepted, rejected, tried = [], [], 0
+
+    def take(pool, limit):
+        nonlocal tried
+        got = 0
+        for s in pool:
+            if got >= limit or len(accepted) >= n:
+                break
+            if any(a[0] is s for a in accepted) or any(x[0] is s for x in rejected):
+                continue
+            tried += 1
+            c, notes = CT.find_contact(fetch, cfg, s.role, startup=s.startup, credits=credits, check=check,
+                                       dry_run=dry_run, env=env)
+            if c is None:
+                rejected.append((s, "no contact: " + ("; ".join(notes[-3:]) or "nothing found")))
+                continue
+            row = row_for(s, c)
+            reason, _ = Q.precheck(conn, cfg, row, check=check or (lambda e: {"verdict": "SEND", "reasons": []}),
+                                   today=today)
+            if reason:
+                rejected.append((s, f"queue add would refuse: {reason}"))
+                continue
+            accepted.append((s, c, row))
+            got += 1
+        return got
+    starts = [s for s in best if s.startup]
+    others = [s for s in best if not s.startup]
+    take(starts, want_s)
+    take(others, n - len(accepted))
+    take(best, n - len(accepted))                       # top up from either side
+    rep["contacts"] = {"tried": tried, "found": len(accepted), "startups": sum(1 for s, *_ in accepted if s.startup),
+                       "by_provider": dict(Counter(c.provider for _, c, _ in accepted)),
+                       "by_rank": dict(Counter(c.rank for _, c, _ in accepted)),
+                       "no_contact": sum(1 for _, why in rejected if why.startswith("no contact")),
+                       "refused_by_queue": sum(1 for _, why in rejected if why.startswith("queue add"))}
+    rep["accepted"] = [{"company": s.role.company, "title": s.role.title, "score": s.score, "email": c.email,
+                        "contact": c.name or "", "contact_title": c.title, "provider": c.provider,
+                        "email_status": c.email_status, "email_source": c.source, "kind": c.kind}
+                       for s, c, _ in accepted]
+    rep["rejected_examples"] = [f"{s.role.company}: {why}" for s, why in rejected[:15]]
+    rep["credits"] = {"crustdata": {"used_today": credits.used, "cap": credits.cap}}
+    if not dry_run:
+        _write(conn, cfg, accepted, rejected, today, check, rep, out)
+    with conn:
+        conn.execute("INSERT INTO source_runs(at, dry_run, report_json) VALUES (?,?,?)",
+                     (rep["at"], int(dry_run), json.dumps(rep, ensure_ascii=False)))
+    return rep
+
+
+def _write(conn, cfg, accepted, rejected, today, check, rep, out):
+    now = datetime.now().isoformat(timespec="seconds")
+    queued = refused = 0
+
+    def insert(s, c, status, reason=None, lead_id=None):
+        r = s.role
+        with conn:
+            conn.execute("""INSERT INTO prospects(company, domain, role_title, role_url, source, score, score_json,
+                               contact_name, contact_title, contact_email, email_source, email_status,
+                               company_context, status, reject_reason, found_at, lead_id)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         (r.company, r.domain, r.title, r.url, r.source, s.score, S.parts_json(s),
+                          c.name if c else None, c.title if c else None, c.email if c else None,
+                          c.source if c else None, c.email_status if c else None, r.description, status, reason,
+                          now, lead_id))
+    for s, c, row in accepted:
+        res = Q.add_row(conn, cfg, row, check=check, today=today, mailbox=cfg["sender"]["mailbox"])
+        if isinstance(res, int):
+            queued += 1
+            insert(s, c, "queued", lead_id=res)
+        else:
+            refused += 1
+            insert(s, c, "rejected", f"queue add: {res}")
+    for s, why in rejected:
+        insert(s, None, "rejected", why)
+    rep["queue"] = {"queued": queued, "refused": refused}
+    out(f"  queued {queued} verified lead(s); {refused} refused by queue add")
+
+
+def last_report(conn):
+    row = conn.execute("SELECT * FROM source_runs ORDER BY id DESC LIMIT 1").fetchone()
+    return json.loads(row["report_json"]) if row else None
+
+
+def print_report(rep, out=print):
+    if rep is None:
+        out("no source run yet: `coldstart source run --dry-run`")
+        return
+    out(f"source run {rep['at']}" + ("  (DRY RUN: no credits spent, nothing written)" if rep["dry_run"] else ""))
+    hn = rep["sources"].get("hn") or {}
+    if "error" in hn:
+        out(f"  hn: ERROR {hn['error']}")
+    elif hn:
+        out(f"  hn: {hn.get('thread')}: {hn.get('comments')} comments, {hn.get('keyword_matches')} mention a role "
+            f"keyword, {rep['found'].get('hn', 0)} roles extracted"
+            + (f" (LLM/verify dropped: {hn['llm_dropped']})" if hn.get("llm_dropped") else ""))
+    at = rep["sources"].get("ats") or {}
+    if at:
+        out(f"  ats: {at.get('boards_ok')}/{at.get('companies')} boards, {at.get('postings')} postings, "
+            f"{rep['found'].get('ats', 0)} matching a role keyword"
+            + (f"; failed: {', '.join(at['boards_failed'][:5])}" if at.get("boards_failed") else ""))
+    out(f"\nDropped by reason ({sum(rep['dropped'].values())}):")
+    for k, v in sorted(rep["dropped"].items(), key=lambda kv: -kv[1]):
+        out(f"  {k:12} {v:4}   e.g. {rep['drop_examples'][k][0]}")
+    out(f"\nScored {rep.get('scored', 0)} roles ({rep.get('zero_fit', 0)} fit no category). Top 20 (one per company):")
+    for i, t in enumerate(rep["top"], 1):
+        p = t["parts"]
+        out(f"  {i:2}. {t['score']:.3f}  {t['company']} — {t['title']}  [{t['source']}]")
+        out(f"      fit {p['fit']:.2f} ({p['fit_category']}: {p['fit_quote'][:60]!r}) x evidence {p['evidence']:.2f} "
+            f"(overlap {p['overlap']:.2f}: {', '.join(p['matched_terms'][:6]) or '-'})"
+            f" + startup {p['startup_bonus']:.2f} ({p['startup_basis']}) + recency {p['recency_bonus']:.2f}")
+    c = rep["contacts"]
+    out(f"\nContacts: tried {c.get('tried', 0)} companies, {c.get('found', 0)} accepted "
+        f"({c.get('startups', 0)} startups), {c.get('no_contact', 0)} without a usable contact, "
+        f"{c.get('refused_by_queue', 0)} that queue add would refuse; by provider {c.get('by_provider', {})}")
+    for a in rep.get("accepted") or []:
+        out(f"  + {a['company']}: {a['email']} ({a['contact_title'] or a['email_status']}, {a['provider']}, "
+            f"-> {a['kind']}) from {a['email_source']}")
+    for x in (rep.get("rejected_examples") or [])[:8]:
+        out(f"  - {x}")
+    cr = rep["credits"].get("crustdata", {})
+    out(f"\nCredits: crustdata {cr.get('used_today', 0)}/{cr.get('cap', 0)} today"
+        + ("; Apollo/Crustdata not called in a dry run" if rep["dry_run"] else ""))
+    if rep.get("queue"):
+        out(f"Queue: {rep['queue']}")
