@@ -61,9 +61,11 @@ coldstart schedule install         # launchd: weekdays at run_hours:run_minute (
 coldstart watchlist add "Acme AI" --domain acme.ai   # a NEW target company; auto-detects Greenhouse / Lever / Ashby
 coldstart watchlist import --csv targets.csv         # name, domain; reports which have no detectable board
 coldstart watchlist prune          # drop DB-seeded entries and VCs / talent networks (keeps hand-added ones)
+coldstart watchlist detect         # fill the ATS cache (companies in the DB + watchlist entries without a board)
 coldstart source run --dry-run     # HN + boards -> filter -> score -> contacts; no paid lookups, nothing written
 coldstart source run               # ... and `queue add` the accepted prospects as verified leads
-coldstart source report            # counts by source and drop reason, top 20 with score breakdowns, credits
+coldstart source report --last     # the latest run (dry or real): sources, drops, top 20 with scores, credits
+coldstart source run --retry-failed   # re-run only the HN batches the last run lost to the API
 pytest
 ```
 
@@ -283,7 +285,14 @@ company cooldown, exclusions and the component 1 checker. It never sends anythin
    (addresses literally on the page at its domain, or posted in the HN comment; the URL is recorded).
    Preference: recruiter/talent > founder/CTO at a startup > engineering lead > careers@. Then the
    component 1 checker.
-5. **Output**: `prospects` rows (score breakdown, contact, email source, the posting text as
+5. **Robustness.** Every request has an 8s connect/read timeout and one retry. Board detection is cached
+   in `ats_cache` (a 'none' is re-checked after 7 days, an 'error' after 1; `watchlist detect` fills it,
+   since a dry run never writes it). Detection and polling run on 8 workers with a per-step time budget
+   (`step_budget_seconds`, 90): what's left is skipped and reported, with progress lines as it goes.
+   LLM calls retry 429/5xx with exponential backoff and jitter (5 tries), then try
+   `GEMINI_FALLBACK_MODEL` once; a batch that still fails is reported by number, and `--retry-failed`
+   re-runs just those. Ctrl-C prints the partial report and exits 130.
+6. **Output**: `prospects` rows (score breakdown, contact, email source, the posting text as
    `company_context` for component 5's grounding), and the accepted ones go through `queue add`. A dry
    run makes no paid lookups and writes no prospects or leads, only the run report.
 

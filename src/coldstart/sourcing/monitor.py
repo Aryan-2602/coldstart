@@ -1,13 +1,14 @@
 """Companies already in the DB (any lead) are `monitored`, never cold prospects.
 
-Their public boards are polled too (ATS detection cached in monitored_boards, re-probed after 30 days).
+Their public boards are polled too (ATS detection cached in ats_cache, see cache.py; boards.py polls in
+parallel within a time budget).
 A matching role there (role keyword + the seniority / posting / location filters) that hasn't been
 noted before creates a 'note' event on the company's most recent lead ("new role: <title> <url>"),
 and when that lead is warm (awaiting_reply / stalled / your_move) sets its next_action_at to today.
 Roles from HN at those companies are handled the same way. A dry run writes nothing.
 """
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 from .. import addresses
 from . import ats as A
@@ -15,7 +16,6 @@ from . import hn as HN
 from . import score as S
 
 WARM = ("awaiting_reply", "stalled", "your_move")
-RECHECK_DAYS = 30
 
 
 def db_leads(conn):
@@ -38,43 +38,24 @@ def lead_for(conn, role, leads=None):
     return hit
 
 
-def boards(conn, fetch, leads, today=None, dry_run=False, detect=A.detect):
-    """[(company, domain, ats, token)] for monitored companies, probing ones not checked recently."""
-    today = today or date.today()
-    cached = {r["company"]: r for r in conn.execute("SELECT * FROM monitored_boards")}
-    out = []
-    for lead in leads.values():
-        name = lead["company"]
-        c = cached.get(name)
-        stale = c is None or c["checked_at"][:10] < (today - timedelta(days=RECHECK_DAYS)).isoformat()
-        if stale:
-            ats, token = detect(fetch, name, lead["domain"])
-            if not dry_run:
-                with conn:
-                    conn.execute("""INSERT INTO monitored_boards(company, domain, ats, board_token, checked_at)
-                                    VALUES (?,?,?,?,?) ON CONFLICT(company) DO UPDATE SET domain = excluded.domain,
-                                    ats = excluded.ats, board_token = excluded.board_token,
-                                    checked_at = excluded.checked_at""",
-                                 (name, lead["domain"], ats, token, today.isoformat()))
-        else:
-            ats, token = c["ats"], c["board_token"]
-        if ats and token:
-            out.append((name, lead["domain"], ats, token))
-    return out
-
-
-def poll(conn, fetch, leads, keywords, today=None, dry_run=False, detect=A.detect, out=print):
-    roles, failed = [], []
-    bs = boards(conn, fetch, leads, today, dry_run, detect)
-    for name, domain, ats, token in bs:
-        try:
-            rs = A.fetch_board(fetch, ats, token, name, domain)
-        except Exception as e:
-            failed.append(f"{name}: {type(e).__name__}")
-            continue
-        roles += [r for r in rs if HN.matches_keywords(r.title, keywords)]
-    out(f"  monitored: {len(bs)} boards of companies in the DB, {len(roles)} matching postings")
-    return roles, {"boards": len(bs), "failed": failed, "matching": len(roles)}
+def poll(conn, fetch, leads, keywords, today=None, dry_run=False, detect=A.detect_status, out=print,
+         budget=None):
+    """Matching roles on the boards of companies in the DB (cached detection, parallel polling)."""
+    from . import boards as BD
+    from . import pool as P
+    budget = budget or P.BUDGET
+    companies = [{"name": l["company"], "domain": l["domain"]} for l in leads.values()]
+    found, drep = BD.resolve(conn, fetch, companies, label="monitor", today=today, dry_run=dry_run, budget=budget,
+                             out=out, detect=detect)
+    roles, prep = BD.poll(conn, fetch, found, label="monitor", today=today, dry_run=dry_run, budget=budget, out=out)
+    roles = [r for r in roles if HN.matches_keywords(r.title, keywords)]
+    out(f"  monitored: {len(found)} boards of {len(companies)} companies in the DB, {len(roles)} matching postings"
+        + (f"; skipped (time budget): {len(drep['skipped']) + len(prep['skipped'])}"
+           if drep["skipped"] or prep["skipped"] else ""))
+    return roles, {"companies": len(companies), "boards": len(found), "matching": len(roles),
+                   "cached": drep["cached"], "detected": drep["detected"], "no_board": len(drep["no_board"]),
+                   "detect_errors": drep["errors"], "failed": prep["failed"],
+                   "skipped": drep["skipped"] + prep["skipped"]}
 
 
 def note_new_roles(conn, cfg, roles, leads, today=None, dry_run=False):

@@ -452,3 +452,185 @@ def test_an_hn_role_at_a_db_company_is_a_note_not_a_prospect(conn, cfg):
     assert conn.execute("SELECT company FROM prospects").fetchall() == [("Zeta Labs",)] or \
         [r[0] for r in conn.execute("SELECT company FROM prospects")] == ["Zeta Labs"]
     assert conn.execute("SELECT next_action_at FROM leads WHERE id = ?", (lid,)).fetchone()[0] == TODAY.isoformat()
+
+
+# ---- robustness: timeouts, the ATS cache, retries, Ctrl-C -----------------------------------------------
+
+def test_a_hanging_request_times_out_after_one_retry(monkeypatch):
+    import socket
+    from coldstart.sourcing import http as H
+    calls = []
+
+    def hang(req, timeout):
+        calls.append(timeout)
+        raise socket.timeout("_ssl.c:989: The handshake operation timed out")
+    monkeypatch.setattr(H.urllib.request, "urlopen", hang)
+    f = H.Fetcher(sleep=lambda s: None)
+    with pytest.raises(H.NetworkError, match="timed out"):
+        f.get_json("https://boards-api.greenhouse.io/v1/boards/x/jobs")
+    assert calls == [8.0, 8.0]                                        # 8s timeout, one retry
+
+
+def test_a_hanging_board_is_skipped_at_the_time_budget_and_reported(conn, cfg):
+    import time as _time
+    add_lead(conn, "Slow Co", "a@slow.co", "sent")
+    add_lead(conn, "Acme AI", "jo@acme.ai", "awaiting_reply")
+
+    class Slow(FakeFetcher):
+        def get_json(self, url, params=None, headers=None):
+            if "slow" in url:
+                _time.sleep(1.5)                                      # a stalled TLS handshake, say
+            return super().get_json(url, params, headers)
+    routes = {"https://boards-api.greenhouse.io/v1/boards/acme/jobs": MON_GREENHOUSE,
+              "https://boards-api.greenhouse.io/v1/boards/slow/jobs": MON_GREENHOUSE}
+    cfg["sourcing"]["step_budget_seconds"] = 0.5
+    detect = {"Acme AI": ("greenhouse", "acme", "found"), "Slow Co": ("greenhouse", "slow", "found")}
+    lines = []
+    t0 = _time.monotonic()
+    rep = SR.run(conn, cfg, llm=FakeLLM({"roles": []}), fetch=Slow(routes), bank=BANK, dry_run=True, today=TODAY,
+                 check=always_send, env={}, out=lines.append, sources=("monitored",),
+                 detect=lambda f, n, d, budget=None: detect[n])
+    assert _time.monotonic() - t0 < 1.4                               # didn't wait for the slow board
+    assert rep["sources"]["monitored"]["skipped"] == ["Slow Co"]
+    assert any(l.startswith("  monitor 1/2 Acme AI") for l in lines)      # progress
+    assert [n["company"] for n in rep["monitored"]["new"]] == ["Acme AI"]
+    out = []
+    SR.print_report(rep, out=out.append)
+    assert any("monitor: skipped after the time budget: Slow Co" in l for l in out)
+
+
+def test_a_cached_none_is_not_re_probed_within_7_days_and_errors_after_1(conn):
+    from datetime import timedelta
+    from coldstart.sourcing import boards as BD
+    from coldstart.sourcing import cache as C
+    probes = []
+
+    def detect(fetch, name, domain, budget=None):
+        probes.append(name)
+        return None, None, "none"
+    companies = [{"name": "NoBoard", "domain": "noboard.io"}]
+    BD.resolve(conn, FakeFetcher({}), companies, label="t", today=TODAY, detect=detect, out=lambda *_: None)
+    assert probes == ["NoBoard"] and C.lookup(conn, "noboard.io", TODAY) == (None, None, "none")
+    for d in (1, 6):
+        BD.resolve(conn, FakeFetcher({}), companies, label="t", today=TODAY + timedelta(days=d), detect=detect,
+                   out=lambda *_: None)
+    assert probes == ["NoBoard"]                                      # cached: not probed again
+    BD.resolve(conn, FakeFetcher({}), companies, label="t", today=TODAY + timedelta(days=7), detect=detect,
+               out=lambda *_: None)
+    assert probes == ["NoBoard", "NoBoard"]                           # re-checked after 7 days
+    C.store(conn, "flaky.io", None, None, "error", TODAY)
+    assert C.lookup(conn, "flaky.io", TODAY) is not None and C.lookup(conn, "flaky.io", TODAY + timedelta(days=1)) is None
+    C.store(conn, "found.io", "lever", "found", "found", TODAY)
+    assert C.lookup(conn, "found.io", TODAY + timedelta(days=400)) == ("lever", "found", "found")
+    # a dry run reads the cache but never writes it
+    BD.resolve(conn, FakeFetcher({}), [{"name": "New", "domain": "new.io"}], label="t", today=TODAY, detect=detect,
+               dry_run=True, out=lambda *_: None)
+    assert C.lookup(conn, "new.io", TODAY) is None
+
+
+def test_detection_reports_error_on_timeouts_not_none():
+    from coldstart.sourcing.http import NetworkError
+    f = FakeFetcher({k: NetworkError(k, TimeoutError()) for k in (
+        "https://boards-api.greenhouse.io/v1/boards/acme/jobs",)})
+    assert A.detect_status(f, "Acme", "")[2] == "error"
+    assert A.detect_status(FakeFetcher({}), "Acme", "")[2] == "none"
+
+
+def test_503_twice_then_success_processes_the_batch(cfg):
+    errors = pytest.importorskip("google.genai.errors")
+    from coldstart.writer.llm import RetryingLLM
+
+    def e503():
+        return errors.ServerError(503, {"error": {"code": 503, "message": "overloaded", "status": "UNAVAILABLE"}})
+    base = FakeLLM(e503(), e503(), hn_llm_output())
+    base.responses = [e503(), e503(), hn_llm_output()]
+    slept = []
+    llm = RetryingLLM(base, retries=4, jitter=True, sleep=slept.append)
+    roles, stats = HN.fetch_roles(FakeFetcher(hn_routes()), llm, cfg["sourcing"]["role_keywords"], out=lambda *_: None)
+    assert [r.company for r in roles] == ["Acme AI", "Zeta Labs"] and stats["failed_batches"] == []
+    assert len(base.calls) == 3 and len(slept) == 2 and 2.0 <= slept[0] <= 3.0 and 4.0 <= slept[1] <= 6.0
+
+
+def test_exhausted_retries_use_the_fallback_model_once_then_report_the_batch(cfg):
+    errors = pytest.importorskip("google.genai.errors")
+    from coldstart.writer.llm import RetryingLLM
+
+    def e503():
+        return errors.ServerError(503, {"error": {"code": 503, "message": "overloaded", "status": "UNAVAILABLE"}})
+    primary = FakeLLM(e503())
+    primary.responses = [e503() for _ in range(5)]
+    fallback = FakeLLM(hn_llm_output())
+    llm = RetryingLLM(primary, retries=4, sleep=lambda s: None, fallback=fallback)
+    roles, stats = HN.fetch_roles(FakeFetcher(hn_routes()), llm, cfg["sourcing"]["role_keywords"], out=lambda *_: None)
+    assert len(primary.calls) == 5 and len(fallback.calls) == 1 and len(roles) == 2 and llm.used_fallback == 1
+    dead = FakeLLM(e503())
+    dead.responses = [e503() for _ in range(10)]
+    lines = []
+    roles, stats = HN.fetch_roles(FakeFetcher(hn_routes()), RetryingLLM(dead, retries=4, sleep=lambda s: None),
+                                  cfg["sourcing"]["role_keywords"], out=lines.append)
+    assert roles == [] and stats["failed_batches"][0]["batch"] == 1 and stats["failed_batches"][0]["comments"] == 2
+    assert any("batch 1 (2 comments) failed" in l for l in lines)
+
+
+def test_retry_failed_reruns_only_the_failed_batches(conn, cfg):
+    errors = pytest.importorskip("google.genai.errors")
+    from coldstart.writer.llm import RetryingLLM
+    e = errors.ServerError(503, {"error": {"code": 503, "message": "overloaded", "status": "UNAVAILABLE"}})
+    dead = FakeLLM(e)
+    dead.responses = [e] * 5 + [{"roles": []}]
+    SR.run(conn, cfg, llm=RetryingLLM(dead, retries=4, sleep=lambda s: None), fetch=FakeFetcher(hn_routes()),
+           bank=BANK, dry_run=True, today=TODAY, check=always_send, env={}, out=lambda *_: None, sources=("hn",))
+    ids = SR.failed_batch_ids(SR.last_report(conn))
+    assert ids == ["101", "103"]
+    ok = FakeLLM(hn_llm_output(), {"roles": []})
+    ok.responses = [hn_llm_output(), {"roles": []}]
+    rep = SR.run(conn, cfg, llm=ok, fetch=FakeFetcher(hn_routes()), bank=BANK, dry_run=True, today=TODAY,
+                 check=always_send, env={}, out=lambda *_: None, retry_ids=ids)
+    assert rep["sources"]["hn"]["comments"] == 2 and rep["found"] == {"hn": 2}
+    assert "Bean Co" not in ok.calls[0]["user"]
+
+
+def test_an_interrupted_run_saves_and_prints_a_partial_report(conn, cfg, monkeypatch, capsys):
+    from coldstart import cli
+
+    def interrupt(system, user):
+        raise KeyboardInterrupt                                        # Ctrl-C while scoring
+    llm = FakeLLM(hn_llm_output(), interrupt)
+    llm.responses = [hn_llm_output(), interrupt]
+    with pytest.raises(SR.Interrupted) as ei:
+        SR.run(conn, cfg, llm=llm, fetch=FakeFetcher(hn_routes()), bank=BANK, dry_run=True, today=TODAY,
+               check=always_send, env={}, out=lambda *_: None, sources=("hn",))
+    rep = ei.value.report
+    assert rep["interrupted"] == "score" and rep["found"] == {"hn": 2}
+    assert SR.last_report(conn)["interrupted"] == "score"              # saved
+    lines = []
+    SR.print_report(rep, out=lines.append)
+    assert any("INTERRUPTED during score" in l for l in lines)
+    # the CLI prints the partial report and exits 130 without a traceback
+    monkeypatch.setattr(cli, "_load_cfg", lambda: cfg)
+    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda c, **kw: FakeLLM({}))
+    monkeypatch.setattr(SR, "run", lambda *a, **k: (_ for _ in ()).throw(SR.Interrupted(rep)))
+    assert cli.main(["--db", ":memory:", "source", "run", "--dry-run"]) == 130
+    out = capsys.readouterr()
+    assert "interrupted (Ctrl-C)" in out.out and "Traceback" not in out.err
+
+
+def test_dry_runs_save_their_report_and_source_report_last_shows_it(conn, cfg, monkeypatch, capsys, tmp_path):
+    from coldstart import cli
+    llm = FakeLLM(hn_llm_output(), {"roles": []})
+    llm.responses = [hn_llm_output(), {"roles": []}]
+    SR.run(conn, cfg, llm=llm, fetch=FakeFetcher(hn_routes()), bank=BANK, dry_run=True, today=TODAY,
+           check=always_send, env={}, out=lambda *_: None, sources=("hn",))
+    row = conn.execute("SELECT dry_run FROM source_runs").fetchone()
+    assert row["dry_run"] == 1 and conn.execute("SELECT count(*) FROM ats_cache").fetchone()[0] == 0
+    db_path = tmp_path / "s.db"
+    disk = db.connect(str(db_path))
+    db.init_db(disk)
+    disk.execute("INSERT INTO source_runs(at, dry_run, report_json) SELECT at, dry_run, report_json FROM source_runs "
+                 "WHERE 0")
+    disk.execute("INSERT INTO source_runs(at, dry_run, report_json) VALUES (?, 1, ?)",
+                 ("2026-12-06T10:00:00", json.dumps(SR.last_report(conn))))
+    disk.commit()
+    monkeypatch.setattr(cli, "_load_cfg", lambda: cfg)
+    assert cli.main(["--db", str(db_path), "source", "report", "--last"]) == 0
+    assert "DRY RUN" in capsys.readouterr().out

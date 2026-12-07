@@ -95,14 +95,27 @@ def _has_jobs(ats, data):
     return isinstance(data, dict) and "jobs" in data
 
 
-def detect(fetch, name, domain="", tokens=None):
-    """(ats, token) of the first public board that answers, else (None, None)."""
+def detect_status(fetch, name, domain="", tokens=None, budget=None):
+    """(ats, token, status): status 'found', 'none' (every probe answered: no board), 'error' (a probe
+    timed out / failed to connect, so "no board" isn't known) or 'skipped' (the step's time budget ran out)."""
+    errored = False
     for token in tokens or candidate_tokens(name, domain):
         for ats in ("greenhouse", "lever", "ashby"):
+            if budget is not None and budget.expired():
+                return None, None, "skipped"             # out of time: not cached, tried again next run
             try:
                 data = fetch.get_json(URLS[ats].format(token=token), PARAMS[ats])
-            except (HTTPError, ValueError, OSError):
+            except (HTTPError, ValueError):
+                continue                                 # 404 / not JSON: no board under this token
+            except OSError:
+                errored = True                           # timeout, connection reset, TLS stall
                 continue
             if _has_jobs(ats, data):
-                return ats, token
-    return None, None
+                return ats, token, "found"
+    return None, None, ("error" if errored else "none")
+
+
+def detect(fetch, name, domain="", tokens=None):
+    """(ats, token) of the first public board that answers, else (None, None)."""
+    ats, token, _ = detect_status(fetch, name, domain, tokens)
+    return ats, token

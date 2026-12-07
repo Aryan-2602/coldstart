@@ -21,27 +21,19 @@ from . import score as S
 from . import watchlist as W
 
 
-def board_roles(fetch, cfg, out=print):
-    roles, stats = [], {"companies": 0, "boards_ok": 0, "boards_failed": [], "postings": 0}
+def board_roles(conn, fetch, cfg, *, today=None, dry_run=False, detect=A.detect_status, out=print):
+    """Matching roles on the watchlist companies' boards (cached detection for entries without one)."""
+    from . import boards as BD
+    budget = cfg["sourcing"].get("step_budget_seconds", 90)
+    companies = W.load(cfg["sourcing"]["watchlist_file"])
+    found, drep = BD.resolve(conn, fetch, companies, label="watchlist", today=today, dry_run=dry_run,
+                             budget=budget, out=out, detect=detect)
+    rs, prep = BD.poll(conn, fetch, found, label="watchlist", today=today, dry_run=dry_run, budget=budget, out=out)
     kw = cfg["sourcing"]["role_keywords"]
-    for c in W.load(cfg["sourcing"]["watchlist_file"]):
-        if not c.get("ats") or not c.get("board_token"):
-            continue
-        stats["companies"] += 1
-        try:
-            rs = A.fetch_board(fetch, c["ats"], c["board_token"], c["name"], c.get("domain", ""))
-        except Exception as e:                           # one dead board doesn't stop the run
-            stats["boards_failed"].append(f"{c['name']}: {type(e).__name__}")
-            continue
-        stats["boards_ok"] += 1
-        stats["postings"] += len(rs)
-        for r in rs:
-            r.startup = c.get("startup")
-            r.employees = c.get("employees")
-            if HN.matches_keywords(r.title, kw):
-                roles.append(r)
-    out(f"  boards: {stats['boards_ok']}/{stats['companies']} polled, {stats['postings']} postings, "
-        f"{len(roles)} matching a role keyword")
+    roles = [r for r in rs if HN.matches_keywords(r.title, kw)]
+    stats = {"companies": len(companies), "boards_ok": prep["ok"], "boards_failed": prep["failed"],
+             "postings": prep["postings"], "no_board": drep["no_board"], "skipped": drep["skipped"] + prep["skipped"]}
+    out(f"  boards: {prep['ok']}/{len(found)} polled, {prep['postings']} postings, {len(roles)} matching a role keyword")
     return roles, stats
 
 
@@ -57,16 +49,48 @@ def row_for(s, c):
             "source": f"sourcing:{r.source}" + (f":{r.ats}" if r.ats else ""), "notes": r.url}
 
 
+class Interrupted(Exception):
+    """Ctrl-C during a run: carries the partial report (already saved)."""
+
+    def __init__(self, rep):
+        super().__init__("interrupted")
+        self.report = rep
+
+
+def _save(conn, rep):
+    with conn:
+        conn.execute("INSERT INTO source_runs(at, dry_run, report_json) VALUES (?,?,?)",
+                     (rep["at"], int(rep["dry_run"]), json.dumps(rep, ensure_ascii=False)))
+
+
 def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, env=None, out=print,
-        sources=("hn", "ats", "monitored"), detect=A.detect):
-    today = today or date.today()
-    sc = cfg["sourcing"]
+        sources=("hn", "ats", "monitored"), detect=A.detect_status, retry_ids=None):
+    """One run; the report is saved (dry runs too). Ctrl-C saves the partial report and raises
+    Interrupted(report). retry_ids: re-run only these HN comments (failed batches of the last run)."""
     rep = {"at": datetime.now().isoformat(timespec="seconds"), "dry_run": dry_run, "sources": {}, "found": {},
-           "dropped": {}, "drop_examples": {}, "top": [], "contacts": {}, "queue": {}, "credits": {}}
+           "dropped": {}, "drop_examples": {}, "top": [], "contacts": {}, "queue": {}, "credits": {}, "step": "start"}
+    try:
+        _steps(conn, cfg, rep, llm=llm, fetch=fetch, bank=bank, dry_run=dry_run, today=today or date.today(),
+               check=check, env=env, out=out, sources=sources, detect=detect, retry_ids=retry_ids)
+    except KeyboardInterrupt:
+        rep["interrupted"] = rep.get("step")
+        _save(conn, rep)
+        raise Interrupted(rep) from None
+    rep["step"] = "done"
+    _save(conn, rep)
+    return rep
+
+
+def _steps(conn, cfg, rep, *, llm, fetch, bank, dry_run, today, check, env, out, sources, detect, retry_ids):
+    sc = cfg["sourcing"]
     roles = []
+    if retry_ids is not None:
+        sources = ("hn",)
     if "hn" in sources:
+        rep["step"] = "hn"
         try:
-            r, st = HN.fetch_roles(fetch, llm, sc["role_keywords"], sc.get("hn_max_comments") or None, out=out)
+            r, st = HN.fetch_roles(fetch, llm, sc["role_keywords"], sc.get("hn_max_comments") or None, out=out,
+                                   only_ids=retry_ids)
             roles += r
             rep["sources"]["hn"] = {k: v for k, v in st.items() if k != "dropped"} | {
                 "llm_dropped": dict(Counter(x[1] for x in st["dropped"]))}
@@ -74,7 +98,8 @@ def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, en
             rep["sources"]["hn"] = {"error": f"{type(e).__name__}: {e}"}
             out(f"  hn: failed: {e}")
     if "ats" in sources:
-        r, st = board_roles(fetch, cfg, out=out)
+        rep["step"] = "watchlist"
+        r, st = board_roles(conn, fetch, cfg, today=today, dry_run=dry_run, detect=detect, out=out)
         roles += r
         rep["sources"]["ats"] = st
     # companies already in the DB are monitored, never cold prospects
@@ -82,7 +107,9 @@ def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, en
     at_db = [r for r in roles if M.lead_for(conn, r, leads)]
     roles = [r for r in roles if not M.lead_for(conn, r, leads)]
     if "monitored" in sources:
-        mr, st = M.poll(conn, fetch, leads, sc["role_keywords"], today, dry_run, detect, out=out)
+        rep["step"] = "monitor"
+        mr, st = M.poll(conn, fetch, leads, sc["role_keywords"], today, dry_run, detect, out=out,
+                        budget=sc.get("step_budget_seconds", 90))
         rep["sources"]["monitored"] = st
         at_db += mr
     noted, mfiltered = M.note_new_roles(conn, cfg, at_db, leads, today, dry_run)
@@ -97,6 +124,7 @@ def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, en
         if len(rep["drop_examples"][k]) < 5:
             rep["drop_examples"][k].append(f"{r.company} — {r.title}: {why}")
     out(f"  {len(roles)} roles, {len(dropped)} dropped, {len(kept)} kept; scoring...")
+    rep["step"] = "score"
     scored = S.score_roles(llm, kept, bank, cfg, today)
     best = S.best_per_company([s for s in scored if s.score > 0])
     rep["scored"] = len(scored)
@@ -106,6 +134,7 @@ def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, en
                            "url": s.role.url, "score": s.score, "parts": {k: s.parts[k] for k in (
                                "fit_category", "fit", "fit_quote", "overlap", "matched_terms", "evidence",
                                "startup_basis", "startup_bonus", "recency_bonus")}})
+    rep["step"] = "contacts"
     # contacts: walk startups and others separately so the queue keeps startup_share
     n = sc["daily_new_prospects"]
     want_s = round(n * sc["startup_share"])
@@ -152,11 +181,8 @@ def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, en
     rep["rejected_examples"] = [f"{s.role.company}: {why}" for s, why in rejected[:15]]
     rep["credits"] = {"crustdata": {"used_today": credits.used, "cap": credits.cap}}
     if not dry_run:
+        rep["step"] = "write"
         _write(conn, cfg, accepted, rejected, today, check, rep, out)
-    with conn:
-        conn.execute("INSERT INTO source_runs(at, dry_run, report_json) VALUES (?,?,?)",
-                     (rep["at"], int(dry_run), json.dumps(rep, ensure_ascii=False)))
-    return rep
 
 
 def _write(conn, cfg, accepted, rejected, today, check, rep, out):
@@ -188,6 +214,11 @@ def _write(conn, cfg, accepted, rejected, today, check, rep, out):
     out(f"  queued {queued} verified lead(s); {refused} refused by queue add")
 
 
+def failed_batch_ids(rep):
+    """Comment ids of the HN batches that failed in a report (for --retry-failed)."""
+    return [i for b in ((rep or {}).get("sources", {}).get("hn", {}).get("failed_batches") or []) for i in b["ids"]]
+
+
 def last_report(conn):
     row = conn.execute("SELECT * FROM source_runs ORDER BY id DESC LIMIT 1").fetchone()
     return json.loads(row["report_json"]) if row else None
@@ -198,6 +229,8 @@ def print_report(rep, out=print):
         out("no source run yet: `coldstart source run --dry-run`")
         return
     out(f"source run {rep['at']}" + ("  (DRY RUN: no credits spent, nothing written)" if rep["dry_run"] else ""))
+    if rep.get("interrupted"):
+        out(f"  INTERRUPTED during {rep['interrupted']}: this is a partial report of the steps that finished")
     hn = rep["sources"].get("hn") or {}
     if "error" in hn:
         out(f"  hn: ERROR {hn['error']}")
@@ -205,11 +238,20 @@ def print_report(rep, out=print):
         out(f"  hn: {hn.get('thread')}: {hn.get('comments')} comments, {hn.get('keyword_matches')} mention a role "
             f"keyword, {rep['found'].get('hn', 0)} roles extracted"
             + (f" (LLM/verify dropped: {hn['llm_dropped']})" if hn.get("llm_dropped") else ""))
+        for b in hn.get("failed_batches") or []:
+            out(f"  hn: batch {b['batch']} ({b['comments']} comments) FAILED: {b['error']}"
+                "  -> `coldstart source run --retry-failed`")
     at = rep["sources"].get("ats") or {}
     if at:
-        out(f"  ats: {at.get('boards_ok')}/{at.get('companies')} boards, {at.get('postings')} postings, "
-            f"{rep['found'].get('ats', 0)} matching a role keyword"
-            + (f"; failed: {', '.join(at['boards_failed'][:5])}" if at.get("boards_failed") else ""))
+        out(f"  watchlist: {at.get('boards_ok')} boards polled of {at.get('companies')} companies, "
+            f"{at.get('postings')} postings, {rep['found'].get('ats', 0)} matching a role keyword"
+            + (f"; failed: {', '.join(at['boards_failed'][:5])}" if at.get("boards_failed") else "")
+            + (f"; no board: {', '.join(at['no_board'][:8])}" if at.get("no_board") else ""))
+    for name in ("ats", "monitored"):
+        sk = (rep["sources"].get(name) or {}).get("skipped") or []
+        if sk:
+            out(f"  {'watchlist' if name == 'ats' else 'monitor'}: skipped after the time budget: {', '.join(sk[:10])}"
+                + (" ..." if len(sk) > 10 else ""))
     m = rep.get("monitored") or {}
     if m:
         mon = rep["sources"].get("monitored") or {}

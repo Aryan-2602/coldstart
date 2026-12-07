@@ -136,6 +136,11 @@ CREATE TABLE IF NOT EXISTS monitored_roles (
     url TEXT PRIMARY KEY, company TEXT NOT NULL, title TEXT, lead_id INTEGER REFERENCES leads(id),
     first_seen TEXT NOT NULL
 );
+-- which public board (if any) a company has: re-check 'none' after 7 days, 'error' after 1
+CREATE TABLE IF NOT EXISTS ats_cache (
+    domain TEXT PRIMARY KEY, ats TEXT, token TEXT,
+    status TEXT NOT NULL CHECK (status IN ('found', 'none', 'error')), checked_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS source_runs (
     id INTEGER PRIMARY KEY, at TEXT NOT NULL, dry_run INTEGER NOT NULL, report_json TEXT NOT NULL
 );

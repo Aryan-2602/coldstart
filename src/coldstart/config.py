@@ -31,6 +31,7 @@ DEFAULTS = {
         "seniority_max": "mid", "daily_new_prospects": 40,
         "hn_max_comments": 0,                 # 0 = every top-level comment
         "exclude_companies": [], "exclude_domains": [],
+        "step_budget_seconds": 90,            # per board step (watchlist, monitor): the rest is skipped + reported
     },
     "contacts": {"providers": ["apollo_saved", "crustdata", "public_page"], "crustdata_daily_credit_cap": 50,
                  "apollo_require_status": "verified"},

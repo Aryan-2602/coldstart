@@ -524,7 +524,7 @@ def test_v5_db_migrates_to_resume_versions(tmp_path):
     c.execute("PRAGMA user_version = 5")
     c.commit()
     db.init_db(c)
-    assert db.schema_version(c) == db.LATEST == 9
+    assert db.schema_version(c) == db.LATEST == 10
     assert c.execute("SELECT count(*) FROM resume_versions").fetchone()[0] == 0
     assert "gdoc_id" in {r[1] for r in c.execute("PRAGMA table_info(resume_versions)")}
     assert c.execute("SELECT count(*) FROM resume_base_checks").fetchone()[0] == 0

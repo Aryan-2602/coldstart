@@ -122,15 +122,18 @@ def extract(llm, comments_, keywords, out=print):
     """Roles from the comments that mention a role keyword (LLM structures, code verifies)."""
     keep = [c for c in comments_ if matches_keywords(c["text"], keywords)]
     by_id = {c["id"]: c for c in keep}
-    roles, dropped = [], []
+    roles, dropped, failed = [], [], []
     for i in range(0, len(keep), BATCH):
         batch = keep[i:i + BATCH]
+        n = i // BATCH + 1
         user = "\n\n".join(f"=== COMMENT {c['id']} ===\n{c['text']}" for c in batch)
         try:
             res = llm.complete_json(SYSTEM, user, SCHEMA)
         except Exception as e:                       # one bad batch doesn't sink the run
-            out(f"  hn: batch {i // BATCH + 1} failed: {type(e).__name__}: {e}")
+            out(f"  hn: batch {n} ({len(batch)} comments) failed: {type(e).__name__}: {str(e)[:120]}")
             dropped += [(c["id"], "llm_failed") for c in batch]
+            failed.append({"batch": n, "comments": len(batch), "ids": [c["id"] for c in batch],
+                           "error": f"{type(e).__name__}: {str(e)[:120]}"})
             continue
         seen = set()
         for p in res.get("posts") or []:
@@ -148,13 +151,17 @@ def extract(llm, comments_, keywords, out=print):
                 continue
             r.title = fit[0]                          # the first listed role that matches a keyword
             roles.append(r)
-    return roles, {"comments": len(comments_), "keyword_matches": len(keep), "dropped": dropped}
+    return roles, {"comments": len(comments_), "keyword_matches": len(keep), "dropped": dropped,
+                   "failed_batches": failed}
 
 
-def fetch_roles(fetch, llm, keywords, max_comments=None, out=print):
+def fetch_roles(fetch, llm, keywords, max_comments=None, out=print, only_ids=None):
+    """only_ids: re-run just these comments (`source run --retry-failed`)."""
     sid, title, created = latest_thread(fetch)
     cs = comments(fetch, sid)
-    if max_comments:
+    if only_ids is not None:
+        cs = [c for c in cs if c["id"] in set(only_ids)]
+    elif max_comments:
         cs = cs[:max_comments]
     out(f"  hn: {title} ({created[:10]}): {len(cs)} top-level comments")
     roles, stats = extract(llm, cs, keywords, out=out)

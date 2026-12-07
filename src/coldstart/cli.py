@@ -952,10 +952,21 @@ def cmd_source(a, conn):
     if (cfg := _cfg_or_exit()) is None:
         return 2
     if a.action == "report":
-        SR.print_report(SR.last_report(conn))
+        SR.print_report(SR.last_report(conn))           # --last (the default): the latest run, dry or real
         return 0
     if (model := _llm_or_exit(cfg, temperature=0.0, seed=cfg["resume"].get("llm_seed"))) is None:
         return 2
+    from .writer.llm import RetryingLLM, fallback_from_config
+    fallback = fallback_from_config(cfg, temperature=0.0, seed=cfg["resume"].get("llm_seed"))
+    # 429 / 500 / 503: 5 tries with exponential backoff + jitter, then the fallback model once
+    model = RetryingLLM(model, retries=4, jitter=True, fallback=fallback)
+    retry_ids = None
+    if a.retry_failed:
+        retry_ids = SR.failed_batch_ids(SR.last_report(conn))
+        if not retry_ids:
+            print("no failed HN batches in the last run")
+            return 0
+        print(f"retrying {len(retry_ids)} comments from the last run's failed HN batches")
     rc = cfg["resume"]
     try:
         bank = B.eligible(B.load(rc["bank_path"]), MG.load_conflicts(rc["conflicts_path"]))
@@ -964,8 +975,13 @@ def cmd_source(a, conn):
     from . import queue
     sources = tuple(a.only) if a.only else ("hn", "ats", "monitored")
     print(f"== source run{' (dry run: no paid lookups, nothing written)' if a.dry_run else ''}: {', '.join(sources)}")
-    rep = SR.run(conn, cfg, llm=model, fetch=http.Fetcher(), bank=bank, dry_run=a.dry_run,
-                 check=queue.default_checker(a.bounced), sources=sources)
+    try:
+        rep = SR.run(conn, cfg, llm=model, fetch=http.Fetcher(), bank=bank, dry_run=a.dry_run,
+                     check=queue.default_checker(a.bounced), sources=sources, retry_ids=retry_ids)
+    except SR.Interrupted as e:
+        print("\ninterrupted (Ctrl-C): partial report of what finished\n")
+        SR.print_report(e.report)
+        return 130
     print()
     SR.print_report(rep)
     return 0
@@ -991,6 +1007,19 @@ def cmd_watchlist(a, conn):
         W.save(path, companies)
         print(f"{e['name']}: " + (f"{e['ats']} board {e['board_token']!r}" if e.get("ats") else
                                   "no public Greenhouse/Lever/Ashby board found (kept, not polled)"))
+        return 0
+    if a.action == "detect":
+        # fill ats_cache for the companies in the DB (monitored) and watchlist entries without a board,
+        # so later runs (dry runs included) read the cache instead of probing
+        from .sourcing import boards as BD, monitor as M
+        leads = M.db_leads(conn)
+        todo = [{"name": l["company"], "domain": l["domain"]} for l in leads.values()]
+        todo += [c for c in companies if not c.get("ats")]
+        found, rep = BD.resolve(conn, fetch, todo, label="detect",
+                                budget=cfg["sourcing"].get("step_budget_seconds", 90) * 4)
+        print(f"{len(todo)} companies: {rep['cached']} already cached, {rep['detected']} probed; "
+              f"{len(found)} with a board, {len(rep['no_board'])} without, {len(rep['errors'])} errors, "
+              f"{len(rep['skipped'])} skipped (time budget: run it again)")
         return 0
     if a.action == "prune":
         kept, removed = W.prune(companies)
@@ -1148,10 +1177,12 @@ def build_parser():
     so.add_argument("--only", action="append", choices=["hn", "ats", "monitored"],
                     help="only this source (repeatable)")
     so.add_argument("--bounced", default=str(BOUNCED_TXT))
+    so.add_argument("--retry-failed", action="store_true", help="run: re-run only the last run's failed HN batches")
+    so.add_argument("--last", action="store_true", help="report: the latest run (the default)")
     so.set_defaults(fn=cmd_source)
 
     wl = sub.add_parser("watchlist", help="companies whose public job boards `source run` polls")
-    wl.add_argument("action", choices=["add", "import", "prune", "list"])
+    wl.add_argument("action", choices=["add", "import", "prune", "detect", "list"])
     wl.add_argument("--csv", help="import: CSV with name, domain columns")
     wl.add_argument("name", nargs="?")
     wl.add_argument("--domain")

@@ -141,9 +141,20 @@ def _v9_monitored(conn):
         conn.execute(sql)
 
 
+ATS_CACHE_SQL = """CREATE TABLE IF NOT EXISTS ats_cache (
+    domain TEXT PRIMARY KEY, ats TEXT, token TEXT,
+    status TEXT NOT NULL CHECK (status IN ('found', 'none', 'error')), checked_at TEXT NOT NULL)"""
+
+
+def _v10_ats_cache(conn):
+    """Component 7: ATS detection cache (re-check 'none' after 7 days, 'error' after 1)."""
+    conn.execute(ATS_CACHE_SQL)
+
+
 # version -> migration that brings the DB from version-1 to version
 MIGRATIONS = {2: _v2_gmail, 3: _v3_writer, 4: _v4_draft_error_status, 5: _v5_draft_superseded_status,
-              6: _v6_resume_versions, 7: _v7_gdocs, 8: _v8_sourcing, 9: _v9_monitored}
+              6: _v6_resume_versions, 7: _v7_gdocs, 8: _v8_sourcing, 9: _v9_monitored,
+              10: _v10_ats_cache}
 LATEST = max(MIGRATIONS)
 
 
