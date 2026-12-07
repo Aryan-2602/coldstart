@@ -109,3 +109,11 @@ exclude_domains = []
 providers = ["apollo_saved", "crustdata", "public_page"]   # tried in order; each only if its key is set
 crustdata_daily_credit_cap = 50
 apollo_require_status = "verified"
+
+[run]
+# component 8: `coldstart run` (and the 6:05 / 7:05 / 8:05 PT launchd job) runs the orchestration graph
+shadow = true            # everything except Gmail writes (no send, no draft, report not emailed) until you flip it
+approval = "auto"        # "review": the RUN pauses before sending until `coldstart approve` / `coldstart reject`
+source = true
+source_runs = [1]        # component 7 runs in RUN 1 only
+graph_db = "data/graph.db"
