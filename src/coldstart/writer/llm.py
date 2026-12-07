@@ -45,10 +45,18 @@ class RetryingLLM:
     never spends a rewrite attempt. Raises LLMTransientError when retries run out; everything
     else (content, LLMConfigError) passes straight through."""
 
-    def __init__(self, llm, retries=3, base_delay=2.0, sleep=None):
+    def __init__(self, llm, retries=3, base_delay=2.0, sleep=None, fallback=None, jitter=False, rng=None):
+        import random
         import time
         self.llm, self.retries, self.base_delay = llm, retries, base_delay
         self.sleep = sleep or time.sleep
+        self.fallback, self.jitter = fallback, jitter
+        self.rng = rng or random.Random()
+        self.used_fallback = 0
+
+    def _delay(self, i):
+        d = self.base_delay * 2 ** i
+        return d + (self.rng.uniform(0, d / 2) if self.jitter else 0.0)   # jitter: don't retry in lockstep
 
     def complete_json(self, system, user, schema):
         for i in range(self.retries + 1):
@@ -58,9 +66,18 @@ class RetryingLLM:
                 if not is_transient(e):
                     raise
                 if i == self.retries:
-                    raise LLMTransientError(f"{type(e).__name__} after {self.retries + 1} tries: "
-                                            f"{str(e)[:160]}") from e
-                self.sleep(self.base_delay * 2 ** i)
+                    if self.fallback is not None:     # one try on the fallback model (GEMINI_FALLBACK_MODEL)
+                        try:
+                            out = self.fallback.complete_json(system, user, schema)
+                            self.used_fallback += 1
+                            return out
+                        except Exception as fe:
+                            if not is_transient(fe):
+                                raise
+                    raise LLMTransientError(f"{type(e).__name__} after {self.retries + 1} tries"
+                                            + (" and the fallback model" if self.fallback is not None else "")
+                                            + f": {str(e)[:160]}") from e
+                self.sleep(self._delay(i))
 
 
 def classify_api_error(e, *, model, model_env, key_env):
@@ -132,6 +149,16 @@ def from_config(cfg, *, temperature=None, seed=None):
         raise LLMError(f"set {' and '.join(missing)} to use the writer")
     return GeminiLLM(model, key, c["temperature"] if temperature is None else temperature,
                      model_env=c["model_env"], key_env=c["key_env"], seed=seed)
+
+
+def fallback_from_config(cfg, *, temperature=None, seed=None):
+    """The GEMINI_FALLBACK_MODEL model (same key), or None when it isn't set."""
+    c = cfg["llm"]
+    model, key = os.environ.get("GEMINI_FALLBACK_MODEL"), os.environ.get(c["key_env"])
+    if not model or not key:
+        return None
+    return GeminiLLM(model, key, c["temperature"] if temperature is None else temperature,
+                     model_env="GEMINI_FALLBACK_MODEL", key_env=c["key_env"], seed=seed)
 
 
 class FakeLLM:
