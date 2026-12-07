@@ -103,7 +103,7 @@ def followups(state, deps):
     fu.send_followups()
     rep = fu.finish(publish_report=False)
     return {"followups": {"md": rep.markdown(), "sent": rep.sent, "planned": [
-        {k: p[k] for k in ("name", "company", "words")} for p in rep.planned], "errors": rep.errors,
+        {k: p.get(k) for k in ("name", "company", "to", "words")} for p in rep.planned], "errors": rep.errors,
         "your_move": [dict(r) for r in rep.your_move]}}
 
 
@@ -188,6 +188,8 @@ def tailor(state, deps):
             status = deps.tailor(conn, deps.cfg, d["lead_id"]) if deps.tailor else "error: no tailor configured"
         except Exception as e:
             status = f"error: {type(e).__name__}: {e}"
+        if status in ("rejected", "error"):    # a bare status: the stored version says why
+            status = V.failure_reason(V.latest(conn, d["lead_id"], status=None)) or status
         if status == "passed":
             out["tailored"].append({"lead_id": d["lead_id"], "company": d["company"], "status": status})
         else:
@@ -248,6 +250,22 @@ def report(state, deps):
     for node, why in state.get("skipped", []):
         md.append(f"> skipped {node}: {why}")
     md.append("")
+    upd = {}
+    if shadow:   # first, so it's what you see: the point of a shadow run
+        if state.get("blocked"):
+            md += [f"## {SH.TITLE}", "", f"_not compared: {'; '.join(state['blocked'])}_", ""]
+        else:
+            planned = [{"to": p["to"], "company": p["company"]} for p in (state.get("send") or {}).get("planned", [])]
+            fups = [{"to": p["to"], "company": p["company"]} for p in (state.get("followups") or {}).get("planned", [])
+                    if p.get("to")]
+            try:
+                res = SH.compare(conn, deps.cfg, deps.gmail(deps.cfg["sender"]["mailbox"]), planned=planned,
+                                 planned_followups=fups, address=deps.sender_address(conn), today=today,
+                                 check=deps.check or (lambda e: {"verdict": "SEND", "reasons": []}))
+                md.append(SH.markdown(res))
+                upd["shadow_cmp"] = res
+            except Exception as e:
+                md += [f"## {SH.TITLE}", "", f"_comparison failed: {type(e).__name__}: {e}_", ""]
     caps = state.get("caps") or {}
     if caps:
         md += ["## Caps"] + [f"- {n}" for n in caps.get("notes", [])] + [""]
@@ -282,17 +300,6 @@ def report(state, deps):
     ap = state.get("approval") or {}
     if ap:
         md += [f"## Approval ({ap['mode']}): {len(ap['approved'])} approved, {len(ap['rejected'])} rejected", ""]
-    upd = {}
-    if shadow and not state.get("blocked"):
-        planned = [{"to": p["to"], "company": p["company"]} for p in (state.get("send") or {}).get("planned", [])]
-        try:
-            res = SH.compare(conn, deps.cfg, deps.gmail(deps.cfg["sender"]["mailbox"]), planned=planned,
-                             address=deps.sender_address(conn), today=today,
-                             check=deps.check or (lambda e: {"verdict": "SEND", "reasons": []}))
-            md.append(SH.markdown(res))
-            upd["shadow_cmp"] = res
-        except Exception as e:
-            md.append(f"_shadow comparison failed: {type(e).__name__}: {e}_")
     errs = state.get("errors", [])
     if errs:
         md += [f"## Errors ({len(errs)})"] + [f"- {e}" for e in errs] + [""]

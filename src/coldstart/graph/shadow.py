@@ -1,14 +1,31 @@
-"""Shadow mode: what the scheduled task actually sent today vs. what Coldstart would have sent.
+"""Shadow mode: "Scheduled task vs Coldstart today".
 
-  actual   = today's Gmail sent mail, minus Coldstart's own messages and mail to yourself
-  match        the same address on both sides
-  disagreement the same company (domain) but a different person, or an address Coldstart would have
-               refused (already emailed, cooldown, excluded, checker), with the reason
-  miss         sent by the scheduled task, not planned by Coldstart (and nothing to refuse it on)
-  coldstart_only  planned by Coldstart, not sent by the scheduled task
+  task sends = the Gmail sent folder since midnight in [schedule] tz, minus Coldstart's own messages
+               (they carry the X-Coldstart header; message ids Coldstart recorded are a fallback), mail to
+               yourself, and automated addresses (unsubscribe / noreply)
+  Coldstart  = the first emails it planned this run, plus its queue (verified cold leads, whose draft
+               send-new skipped because the task got there first), and the follow-ups it planned
+
+First emails (no In-Reply-To, no "Re:"):
+  same_person     the task emailed someone Coldstart planned or had queued
+  same_company    same company (domain), different person: who Coldstart chose instead
+  refused         a task send Coldstart would have REFUSED (already emailed, cooldown, excluded, checker)
+  task_only       sent by the task; Coldstart had no reason to refuse it but didn't plan it
+In-thread sends (replies / follow-ups): same_person when Coldstart planned that follow-up, else
+  in_thread (listed, never judged: a reply in a live conversation isn't a cold send).
+  coldstart_only  planned by Coldstart, not sent by the task
 """
+import re
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
+
 from .. import addresses
 from .. import queue as Q
+from ..followup.send import COLDSTART_HEADER
+
+AUTOMATED = re.compile(r"unsubscribe|no-?reply|donotreply|mailer-daemon|bounce", re.I)
+RE_SUBJECT = re.compile(r"^\s*(re|fwd?)\s*:", re.I)
+TITLE = "Scheduled task vs Coldstart today"
 
 
 def _header(msg, name):
@@ -25,56 +42,106 @@ def own_message_ids(conn, today):
     return ids
 
 
-def sent_today(gmail, today, address, own_ids):
-    out = []
-    for m in gmail.list_messages(f"in:sent after:{today:%Y/%m/%d}"):
+def midnight_epoch(today, tz):
+    return int(datetime.combine(today, time(0), ZoneInfo(tz)).timestamp())
+
+
+def _to(msg):
+    raw = _header(msg, "To").split(",")[0]
+    return addresses.norm(raw.split("<")[-1].strip().strip(">").strip()) if "@" in raw else ""
+
+
+def sent_today(gmail, today, address, own_ids, tz="America/Los_Angeles"):
+    """(task sends, skipped counts). Gmail's after: takes epoch seconds, so 'today' is midnight in tz."""
+    out, skipped = [], {"coldstart": 0, "yourself": 0, "automated": 0}
+    for m in gmail.list_messages(f"in:sent after:{midnight_epoch(today, tz)}"):
         if m["id"] in own_ids:
+            skipped["coldstart"] += 1
             continue
         msg = gmail.get_message(m["id"], format="metadata")
-        to = addresses.norm(_header(msg, "To").split("<")[-1].strip(">").strip())
-        if not to or to == addresses.norm(address):
+        if _header(msg, COLDSTART_HEADER):
+            skipped["coldstart"] += 1
             continue
-        out.append({"to": to, "subject": _header(msg, "Subject"), "id": m["id"]})
-    return out
+        to = _to(msg)
+        if not to or to == addresses.norm(address):
+            skipped["yourself"] += 1
+            continue
+        if AUTOMATED.search(to.split("@")[0]) or AUTOMATED.search(addresses.domain(to)):
+            skipped["automated"] += 1
+            continue
+        subject = _header(msg, "Subject")
+        in_thread = bool(_header(msg, "In-Reply-To")) or bool(RE_SUBJECT.match(subject))
+        out.append({"to": to, "subject": subject, "id": m["id"], "in_thread": in_thread})
+    return out, skipped
 
 
-def compare(conn, cfg, gmail, *, planned, address, today, check):
-    """planned: [{to, company, name}] Coldstart would have sent this run (dry-run plans)."""
-    actual = sent_today(gmail, today, address, own_message_ids(conn, today))
-    plan = {addresses.norm(p["to"]): p for p in planned}
-    plan_domains = {addresses.domain(k): p for k, p in plan.items()}
-    res = {"actual": len(actual), "planned": len(plan), "match": [], "disagreement": [], "miss": [],
-           "coldstart_only": []}
+def queued(conn):
+    """Coldstart's queue: verified cold leads -> {norm email: {to, company, lead_id}}."""
+    rows = conn.execute("""SELECT l.id AS lead_id, l.company, c.email FROM leads l JOIN contacts c
+                           ON c.id = l.contact_id WHERE l.origin = 'cold' AND l.state = 'verified'""")
+    return {addresses.norm(r["email"]): {"to": r["email"], "company": r["company"], "lead_id": r["lead_id"]}
+            for r in rows}
+
+
+def compare(conn, cfg, gmail, *, planned, address, today, check, planned_followups=()):
+    """planned: [{to, company}] first emails Coldstart would have sent this run; planned_followups: [{to,
+    company}] follow-ups it would have sent."""
+    actual, skipped = sent_today(gmail, today, address, own_message_ids(conn, today),
+                                 cfg.get("schedule", {}).get("tz", "America/Los_Angeles"))
+    plan = {addresses.norm(p["to"]): {**p, "how": "planned this run"} for p in planned}
+    for k, q in queued(conn).items():
+        plan.setdefault(k, {**q, "how": f"in Coldstart's queue (lead #{q['lead_id']})"})
+    by_domain = {}
+    for k, p in plan.items():
+        by_domain.setdefault(addresses.domain(k), p)
+    fups = {addresses.norm(p["to"]): p for p in planned_followups}
+    res = {"actual": len(actual), "planned": len(planned), "skipped": skipped, "same_person": [],
+           "same_company": [], "refused": [], "task_only": [], "in_thread": [], "coldstart_only": []}
     for a in actual:
         to = a["to"]
+        if a["in_thread"]:
+            if to in fups:
+                res["same_person"].append({"to": to, "company": fups[to]["company"], "how": "follow-up"})
+            else:
+                res["in_thread"].append({"to": to, "subject": a["subject"]})
+            continue
         if to in plan:
-            res["match"].append({"to": to, "company": plan[to]["company"]})
+            res["same_person"].append({"to": to, "company": plan[to]["company"], "how": plan[to]["how"]})
             continue
-        p = plan_domains.get(addresses.domain(to))
-        if p is not None and not addresses.is_free(addresses.domain(to)):
-            res["disagreement"].append({"to": to, "why": f"different person at {p['company']}: Coldstart chose "
-                                                         f"{p['to']}"})
+        p = by_domain.get(addresses.domain(to))
+        if p is not None and not addresses.is_free(to):
+            res["same_company"].append({"to": to, "company": p["company"], "coldstart_chose": p["to"],
+                                        "how": p["how"]})
             continue
-        row = {"company": addresses.domain(to) or to, "email": to, "email_status": "verified",
+        row = {"company": addresses.domain(to), "email": to, "email_status": "verified",
                "recipient_kind": "recruiter"}
         reason, _ = Q.precheck(conn, cfg, row, check=check, today=today)
         if reason:
-            res["disagreement"].append({"to": to, "why": f"Coldstart would refuse: {reason}"})
+            res["refused"].append({"to": to, "subject": a["subject"], "why": reason})
         else:
-            res["miss"].append({"to": to, "subject": a["subject"]})
+            res["task_only"].append({"to": to, "subject": a["subject"]})
     sent = {a["to"] for a in actual}
-    res["coldstart_only"] = [{"to": k, "company": p["company"]} for k, p in plan.items() if k not in sent]
+    res["coldstart_only"] = [{"to": addresses.norm(p["to"]), "company": p["company"]} for p in planned
+                             if addresses.norm(p["to"]) not in sent]
     return res
 
 
 def markdown(res):
-    lines = [f"## Shadow: the scheduled task sent {res['actual']}, Coldstart would have sent {res['planned']}", ""]
-    for title, key, fmt in (("Matches", "match", lambda x: f"- {x['to']} ({x['company']})"),
-                            ("Disagreements", "disagreement", lambda x: f"- {x['to']}: {x['why']}"),
-                            ("Misses (sent by the task, not planned by Coldstart)", "miss",
-                             lambda x: f"- {x['to']}: {x['subject']}"),
-                            ("Coldstart only (planned, not sent by the task)", "coldstart_only",
-                             lambda x: f"- {x['to']} ({x['company']})")):
+    sk = res.get("skipped", {})
+    lines = [f"## {TITLE}", "",
+             f"The scheduled task sent {res['actual']} since midnight (not counting {sk.get('coldstart', 0)} Coldstart "
+             f"sends, {sk.get('yourself', 0)} to yourself, {sk.get('automated', 0)} automated); Coldstart would have "
+             f"sent {res['planned']} first emails this run.", ""]
+    for title, key, fmt in (
+            ("Same person", "same_person", lambda x: f"- {x['to']} ({x['company']}): {x['how']}"),
+            ("Same company, different person", "same_company",
+             lambda x: f"- task: {x['to']}; Coldstart: {x['coldstart_chose']} ({x['company']}, {x['how']})"),
+            ("Task sends Coldstart would have REFUSED", "refused", lambda x: f"- {x['to']}: {x['why']}"),
+            ("Task only (first emails Coldstart didn't plan)", "task_only", lambda x: f"- {x['to']}: {x['subject']}"),
+            ("Coldstart only (planned, not sent by the task)", "coldstart_only",
+             lambda x: f"- {x['to']} ({x['company']})"),
+            ("Task replies and follow-ups in existing threads", "in_thread",
+             lambda x: f"- {x['to']}: {x['subject']}")):
         lines.append(f"### {title} ({len(res[key])})")
         lines += [fmt(x) for x in res[key]] or ["- none"]
         lines.append("")

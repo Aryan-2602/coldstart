@@ -269,12 +269,21 @@ def _graph_deps(cfg, a, shadow):
     from .writer.llm import RetryingLLM, fallback_from_config
 
     def tailor(conn, cfg_, lead_id):
+        """'passed', or why not: the critic violation, fidelity problem or page overflow it failed on."""
+        import contextlib
+        import io
         from types import SimpleNamespace
         from .resume import versions as V
-        rc = _resume_tailor(SimpleNamespace(arg=str(lead_id), args=[str(lead_id)], jd=None), conn, cfg_,
-                            cfg_["resume"])
+        before = V.latest(conn, lead_id, status=None)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = _resume_tailor(SimpleNamespace(arg=str(lead_id), args=[str(lead_id)], jd=None), conn, cfg_,
+                                cfg_["resume"])
         row = V.latest(conn, lead_id, status=None)
-        return row["status"] if row is not None and rc == 0 else (row["status"] if row else f"exit {rc}")
+        if row is None or (before is not None and row["id"] == before["id"]):   # stopped before storing one
+            lines = [x.removeprefix("error: ") for x in err.getvalue().splitlines() if x.strip()]
+            return f"exit {rc}: {lines[0][:240]}" if lines else f"exit {rc}"
+        return "passed" if row["status"] == "passed" and rc == 0 else (V.failure_reason(row) or row["status"])
 
     def sourcing_llm():
         seed = cfg["resume"].get("llm_seed")

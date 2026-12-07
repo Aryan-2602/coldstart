@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ..gmail.watcher import headers, sender
 
+COLDSTART_HEADER = "X-Coldstart"     # on every message Coldstart sends; shadow mode tells them apart by it
 RE_PREFIX = re.compile(r"^\s*(re|fwd?)\s*:\s*", re.I)
 
 
@@ -35,8 +36,11 @@ def reply_headers(thread):
     return reply_subject(first.get("subject")), mid, refs
 
 
-def build_mime(*, from_addr, to, subject, body, in_reply_to=None, references=None, attachment=None):
+def build_mime(*, from_addr, to, subject, body, in_reply_to=None, references=None, attachment=None,
+               kind="email"):
+    """kind goes in the X-Coldstart header: first_email | followup | report."""
     msg = EmailMessage()
+    msg[COLDSTART_HEADER] = kind
     msg["From"] = from_addr
     msg["To"] = to
     msg["Subject"] = subject

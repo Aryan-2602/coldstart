@@ -217,7 +217,7 @@ class FollowupRun:
                 continue
             subject, in_reply_to, refs = reply_headers(thread)
             msg = build_mime(from_addr=self.address, to=lead["email"], subject=subject, body=c.text,
-                             in_reply_to=in_reply_to, references=refs, attachment=attachment)
+                             in_reply_to=in_reply_to, references=refs, attachment=attachment, kind="followup")
             plan = {"name": lead["name"] or lead["email"], "company": lead["company"], "to": lead["email"],
                     "subject": subject, "thread_id": lead["gmail_thread_id"], "in_reply_to": in_reply_to,
                     "attachment": attachment.name, "words": c.words, "variant": c.variant, "lint": "ok",

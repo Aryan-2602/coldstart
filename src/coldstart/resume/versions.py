@@ -90,3 +90,37 @@ def for_followup(conn, cfg, lead_id):
     if not a.exists():
         return a, f"the first email's attachment {a} is missing"
     return a, None
+
+
+def _codes(violations, limit=3):
+    """'code: message' strings -> 'code (message), ...' trimmed to the first few."""
+    vs = [str(v) for v in violations or []]
+    out = "; ".join(v if len(v) <= 160 else v[:157] + "..." for v in vs[:limit])
+    return out + (f"; +{len(vs) - limit} more" if len(vs) > limit else "")
+
+
+def failure_reason(row):
+    """Why a tailored version didn't pass, by stage: 'critic: ...', 'fidelity: ...', 'page: ...' (render /
+    layout: it doesn't fit one page), 'llm error: ...'. None for a passed version."""
+    if row is None or row["status"] == "passed":
+        return None
+    try:
+        critic = json.loads(row["critic_json"] or "null")
+    except ValueError:
+        critic = None
+    if row["status"] == "error":
+        last = (critic or [[]])[-1] if isinstance(critic, list) else []
+        return "llm error" + (f": {_codes(last)}" if last else "")
+    if not isinstance(critic, dict):
+        return row["status"]
+    if critic.get("fidelity"):
+        return f"fidelity: {_codes(critic['fidelity'])}"
+    if critic.get("render"):
+        return f"page: {str(critic['render'])[:200]}"
+    attempts = [a for a in critic.get("attempts") or [] if a]
+    if attempts:
+        last = attempts[-1]
+        vs = list(last.get("selection") or []) + [str(v) for v in last.get("judge_violations") or []]
+        if vs:
+            return f"critic ({len(attempts)} attempt{'s' if len(attempts) > 1 else ''}): {_codes(vs)}"
+    return row["status"]

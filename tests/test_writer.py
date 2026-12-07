@@ -287,8 +287,9 @@ class NewSender(FakeSender):
         return r | {"threadId": thread_id or f"thread-{r['id']}"}
 
     def new_emails(self):
-        return [email.message_from_bytes(base64.urlsafe_b64decode(r), policy=email.policy.default)
-                for r, t in self.sent if t is None and "Coldstart" not in str(base64.urlsafe_b64decode(r))[:2000]]
+        msgs = [email.message_from_bytes(base64.urlsafe_b64decode(r), policy=email.policy.default)
+                for r, t in self.sent if t is None]
+        return [m for m in msgs if m["X-Coldstart"] != "report"]
 
 
 def approve(conn, cfg, n, **kw):

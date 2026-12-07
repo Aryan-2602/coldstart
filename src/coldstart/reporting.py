@@ -16,7 +16,7 @@ def publish(md, *, title, today, logs_dir, gmail=None, address=None, email=False
     marker = logs_dir / f"{today.isoformat()}.emailed"
     if email and gmail is not None and address and (active or not marker.exists()):
         try:
-            msg = build_mime(from_addr=address, to=address, subject=f"{title} \u2013 {today.isoformat()}", body=md)
+            msg = build_mime(from_addr=address, to=address, subject=f"{title} \u2013 {today.isoformat()}", body=md, kind="report")
             deliver(gmail, msg, None, "send")
             marker.touch()
         except Exception as e:

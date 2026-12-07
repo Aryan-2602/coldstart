@@ -247,7 +247,7 @@ class SendNewRun:
             # the lead's tailored resume when [resume] tailor is on and one passed, else the base resume
             attachment = resume_versions.for_new_email(self.conn, self.cfg, row["id"])
             msg = build_mime(from_addr=self.address, to=row["email"], subject=row["subject"], body=row["body"],
-                             attachment=attachment)
+                             attachment=attachment, kind="first_email")
             plan = {"name": row["name"] or row["email"], "company": row["company"], "to": row["email"],
                     "subject": row["subject"], "body": row["body"], "words": words, "draft_id": row["draft_id"],
                     "attachment": attachment.name, "attachment_path": str(attachment)}

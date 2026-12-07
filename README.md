@@ -320,15 +320,37 @@ component code:
 | send | send-new for the approved drafts (pacing, retries, attachments) within the caps |
 | report | follow-ups, new emails, replies/bounces, your move (incl. new roles at monitored companies), intake refusals, credits, errors → `data/logs`, emailed to yourself |
 
+```mermaid
+flowchart TD
+    START((start)) --> sync
+    sync["sync<br/>(Gmail read, DB updated)"] --> safeguards
+    safeguards["safeguards<br/>(bounce safeguard, caps)"] --> followups
+    followups["followups<br/>(skipped when sync failed)"] --> source
+    source["source<br/>(only on [run] source_runs)"] --> intake
+    intake -->|"blocked, cap 0 or<br/>no verified leads"| report
+    intake -->|"room and verified leads"| compose
+    compose --> tailor
+    tailor["tailor<br/>(failure: base resume + reason)"] --> approve
+    approve -->|"approval = auto"| send
+    approve -.->|"approval = review:<br/>interrupt()"| wait[["paused: coldstart approve / reject"]]
+    wait -.->|"Command(resume=decision)"| send
+    send["send<br/>(shadow: plans only)"] --> report
+    report["report<br/>(shadow: Scheduled task vs Coldstart today)"] --> END((end))
+```
+
 A cap of 0, a failed sync (sending is blocked) or no verified leads skips compose → send. A node that
 fails records the error and the run goes on where that's safe. The thread id is `<date>-run<N>`: re-running
 the same RUN that day redoes nothing (a crashed run resumes from its last checkpoint; a paused one waits).
 
 **Shadow** (`--shadow`, and `[run] shadow = true`, the default until you flip it): everything except
-Gmail writes (no send, no draft, the report isn't emailed). The report adds today's Gmail sent mail
-(minus Coldstart's own and mail to yourself) next to what Coldstart would have sent: matches,
-disagreements (a different person at the same company, or an address Coldstart would have refused, with
-the reason), misses, and what only Coldstart planned.
+Gmail writes (no send, no draft, the report isn't emailed). The report opens with **Scheduled task vs
+Coldstart today**: the Gmail sent folder since midnight PT, minus Coldstart's own sends (every message
+Coldstart sends carries an `X-Coldstart: first_email | followup | report` header), mail to yourself and
+automated addresses, matched to what Coldstart would have sent (this run's plan plus its queue): same
+person, same company / different person (and who Coldstart chose), task sends Coldstart would have
+**refused** (with the reason: already emailed, cooldown, excluded, checker), task-only, Coldstart-only, and
+the task's in-thread replies / follow-ups listed separately. A tailor failure is reported with its reason
+(the critic violation, fidelity problem or page overflow), not just "rejected".
 
 ## Follow-ups (component 4)
 
