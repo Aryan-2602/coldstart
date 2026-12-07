@@ -357,3 +357,98 @@ def test_only_hiring_addresses_are_accepted_from_pages():
     assert CT.rank_of("", "careers@leny.com", True) == (4, "recruiter")
     assert CT.rank_of("", "kasey@bantor.ai", True, posted=True) == (2, "engineer")  # the HN poster's own address
     assert CT.rank_of("", "hello@bantor.ai", True, posted=True) == (None, None)
+
+
+# ---- watchlist: new targets only; DB companies are monitored ---------------------------------------------
+
+def test_prune_removes_db_seeded_and_non_hiring_entries_and_keeps_hand_added_ones():
+    from coldstart.sourcing import watchlist as W
+    companies = [{"name": "Distyl", "domain": "distyl.ai", "source": "history"},
+                 {"name": "Primary Venture Partners", "domain": "primary.vc", "source": "manual"},
+                 {"name": "Curate Partners", "domain": "curatepartners.com", "source": "manual"},
+                 {"name": "Talentum", "domain": "talentuminc.com", "source": "manual"},
+                 {"name": "Acme AI", "domain": "acme.ai", "source": "manual", "ats": "lever", "board_token": "acme"}]
+    kept, removed = W.prune(companies)
+    assert [c["name"] for c in kept] == ["Acme AI"]
+    assert dict(removed)["Distyl"].startswith("seeded from the DB")
+    assert {n for n, why in removed if why.startswith("not a hiring")} == {"Primary Venture Partners",
+                                                                         "Curate Partners", "Talentum"}
+
+
+def test_watchlist_import_detects_boards_and_reports_the_rest(tmp_path, conn):
+    from coldstart.sourcing import monitor as M
+    from coldstart.sourcing import watchlist as W
+    from coldstart.sourcing.roles import Role
+    add_lead(conn, "Known AI", "jo@known.ai", "sent")
+    csv_path = tmp_path / "targets.csv"
+    csv_path.write_text("name,domain\nAcme AI,acme.ai\nNo Board Co,noboard.io\nSequoia Capital,sequoiacap.com\n"
+                        "Known AI,known.ai\n")
+    f = FakeFetcher({"https://api.lever.co/v0/postings/acme": LEVER})
+    leads = M.db_leads(conn)
+    companies = []
+    rep = W.import_csv(companies, csv_path, f,
+                       lambda n, d: M.lead_for(conn, Role(company=n, title="", source="ats", domain=d), leads) is not None)
+    assert rep["added"] == [("Acme AI", "lever", "acme")]
+    assert rep["no_board"] == ["No Board Co"]
+    assert dict(rep["skipped"]) == {"Sequoia Capital": "not a hiring company (VC / talent network / agency)",
+                                    "Known AI": "already in the DB: monitored, not a new target"}
+    assert [c["name"] for c in companies] == ["Acme AI", "No Board Co"]
+
+
+def add_lead(conn, company, email, state):
+    cid = conn.execute("INSERT INTO contacts(email, company, verified_via) VALUES (?, ?, 'checker')",
+                       (email, company)).lastrowid
+    return conn.execute("""INSERT INTO leads(company, contact_id, origin, mailbox, state, created_at, updated_at)
+                           VALUES (?, ?, 'cold', 'personal', ?, '2026-11-20', '2026-11-20')""",
+                        (company, cid, state)).lastrowid
+
+
+MON_GREENHOUSE = {"jobs": [
+    {"title": "Machine Learning Engineer", "location": {"name": "San Francisco, CA"},
+     "absolute_url": "https://boards.greenhouse.io/acme/jobs/7", "content": "LLM inference.", "updated_at": "2026-12-02"},
+    {"title": "Senior Staff ML Engineer", "location": {"name": "San Francisco, CA"},
+     "absolute_url": "https://boards.greenhouse.io/acme/jobs/8", "content": "LLM inference.", "updated_at": "2026-12-02"},
+    {"title": "Office Manager", "location": {"name": "San Francisco, CA"},
+     "absolute_url": "https://boards.greenhouse.io/acme/jobs/9", "content": "Snacks.", "updated_at": "2026-12-02"}]}
+
+
+def test_new_roles_at_db_companies_become_notes_never_prospects(conn, cfg):
+    warm = add_lead(conn, "Acme AI", "jo@acme.ai", "awaiting_reply")
+    cold = add_lead(conn, "Beta Labs", "bo@beta.io", "sent")
+    routes = {"https://boards-api.greenhouse.io/v1/boards/acme/jobs": MON_GREENHOUSE,
+              "https://api.lever.co/v0/postings/beta": LEVER}
+    detect = {"Acme AI": ("greenhouse", "acme"), "Beta Labs": ("lever", "beta")}
+
+    def go(dry_run=False):
+        return SR.run(conn, cfg, llm=FakeLLM({"roles": []}), fetch=FakeFetcher(routes), bank=BANK, dry_run=dry_run,
+                      today=TODAY, check=always_send, env={}, out=lambda *_: None, sources=("monitored",),
+                      detect=lambda f, name, domain: detect.get(name, (None, None)))
+    dry = go(dry_run=True)
+    assert len(dry["monitored"]["new"]) == 2
+    assert conn.execute("SELECT count(*) FROM events WHERE type = 'note'").fetchone()[0] == 0     # dry run: nothing
+    rep = go()
+    new = {n["company"]: n for n in rep["monitored"]["new"]}
+    assert set(new) == {"Acme AI", "Beta Labs"} and new["Acme AI"]["next_action_today"] is True
+    assert new["Beta Labs"]["next_action_today"] is False and rep["monitored"]["filtered"] == 1   # the Senior Staff role
+    notes = {r["lead_id"]: json.loads(r["detail"])["note"] for r in conn.execute("SELECT * FROM events WHERE type='note'")}
+    assert notes[warm] == "new role: Machine Learning Engineer https://boards.greenhouse.io/acme/jobs/7"
+    assert notes[cold] == "new role: AI Engineer https://jobs.lever.co/acme/2"
+    nxt = {r["id"]: r["next_action_at"] for r in conn.execute("SELECT id, next_action_at FROM leads")}
+    assert nxt[warm] == TODAY.isoformat() and nxt[cold] is None
+    assert conn.execute("SELECT count(*) FROM prospects").fetchone()[0] == 0
+    assert rep["contacts"]["tried"] == 0                                           # never a cold prospect
+    again = go()
+    assert again["monitored"]["new"] == []                                         # noted once
+    assert conn.execute("SELECT count(*) FROM events WHERE type = 'note'").fetchone()[0] == 2
+
+
+def test_an_hn_role_at_a_db_company_is_a_note_not_a_prospect(conn, cfg):
+    lid = add_lead(conn, "Acme AI", "jo@acme.ai", "your_move")
+    llm = FakeLLM(hn_llm_output(), {"roles": []})
+    llm.responses = [hn_llm_output(), {"roles": []}]
+    rep = SR.run(conn, cfg, llm=llm, fetch=FakeFetcher(hn_routes()), bank=BANK, dry_run=False, today=TODAY,
+                 check=always_send, env={}, out=lambda *_: None, sources=("hn",))
+    assert [n["company"] for n in rep["monitored"]["new"]] == ["Acme AI"]
+    assert conn.execute("SELECT company FROM prospects").fetchall() == [("Zeta Labs",)] or \
+        [r[0] for r in conn.execute("SELECT company FROM prospects")] == ["Zeta Labs"]
+    assert conn.execute("SELECT next_action_at FROM leads WHERE id = ?", (lid,)).fetchone()[0] == TODAY.isoformat()

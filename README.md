@@ -58,8 +58,9 @@ coldstart resume suggest --github you --site https://you.dev   # proposals -> re
 coldstart resume tailor 42 --jd jd.txt   # -> resume/out/<company>_<date>.pdf
 coldstart resume show 42           # diff vs. the base resume, titles, gaps
 coldstart schedule install         # launchd: weekdays at run_hours:run_minute (uninstall to stop)
-coldstart watchlist seed           # companies from your history -> config/watchlist.yaml (probes their job boards)
-coldstart watchlist add "Acme AI" --domain acme.ai   # auto-detects Greenhouse / Lever / Ashby
+coldstart watchlist add "Acme AI" --domain acme.ai   # a NEW target company; auto-detects Greenhouse / Lever / Ashby
+coldstart watchlist import --csv targets.csv         # name, domain; reports which have no detectable board
+coldstart watchlist prune          # drop DB-seeded entries and VCs / talent networks (keeps hand-added ones)
 coldstart source run --dry-run     # HN + boards -> filter -> score -> contacts; no paid lookups, nothing written
 coldstart source run               # ... and `queue add` the accepted prospects as verified leads
 coldstart source report            # counts by source and drop reason, top 20 with score breakdowns, credits
@@ -264,7 +265,11 @@ company cooldown, exclusions and the component 1 checker. It never sends anythin
    only if its quote is verbatim in the comment, and an email only if that exact address is written in
    it (an obfuscated "jobs at acme dot com" is never turned into one). Plus every company in
    `config/watchlist.yaml` with a public Greenhouse / Lever / Ashby board (`watchlist add` probes the
-   three APIs; `watchlist seed` adds the companies from your history).
+   three APIs; `watchlist import --csv` adds many). The watchlist is for NEW target companies only.
+   Companies already in the DB are **monitored** instead: their boards are polled too (detection cached),
+   and a new matching role there never becomes a cold prospect: it becomes a note on the existing lead
+   ("new role: <title> <url>"), and a warm lead (awaiting_reply / stalled / your_move) gets
+   next_action_at = today. `source report` lists them under "New roles at companies you're talking to".
 2. **Filters**, each recorded with its reason: titles above `seniority_max`, postings that mention an
    `exclude_if_posting_mentions` phrase (the phrase is recorded), non-US locations unless remote for the
    US/anywhere, excluded companies/domains, the 14-day company cooldown, and companies already in the DB.

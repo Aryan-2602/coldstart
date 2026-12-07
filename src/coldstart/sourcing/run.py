@@ -4,6 +4,9 @@ fetch (HN + watchlist boards) -> filter -> score -> contacts for the best roles 
 daily_new_prospects, startup_share of them startups) -> prospects -> `queue add` (component 5 intake:
 verification, duplicates, cooldowns, exclusions). A dry run spends no paid-lookup credits and writes no
 prospects or leads: it records only the run's report (source_runs), which `source report` shows.
+
+Companies already in the DB never become cold prospects: their roles (from HN, the watchlist or their
+own boards, polled as `monitored`) become notes on the existing lead instead (monitor.py).
 """
 import json
 from collections import Counter
@@ -13,6 +16,7 @@ from .. import queue as Q
 from . import ats as A
 from . import contacts as CT
 from . import hn as HN
+from . import monitor as M
 from . import score as S
 from . import watchlist as W
 
@@ -54,7 +58,7 @@ def row_for(s, c):
 
 
 def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, env=None, out=print,
-        sources=("hn", "ats")):
+        sources=("hn", "ats", "monitored"), detect=A.detect):
     today = today or date.today()
     sc = cfg["sourcing"]
     rep = {"at": datetime.now().isoformat(timespec="seconds"), "dry_run": dry_run, "sources": {}, "found": {},
@@ -73,6 +77,17 @@ def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, en
         r, st = board_roles(fetch, cfg, out=out)
         roles += r
         rep["sources"]["ats"] = st
+    # companies already in the DB are monitored, never cold prospects
+    leads = M.db_leads(conn)
+    at_db = [r for r in roles if M.lead_for(conn, r, leads)]
+    roles = [r for r in roles if not M.lead_for(conn, r, leads)]
+    if "monitored" in sources:
+        mr, st = M.poll(conn, fetch, leads, sc["role_keywords"], today, dry_run, detect, out=out)
+        rep["sources"]["monitored"] = st
+        at_db += mr
+    noted, mfiltered = M.note_new_roles(conn, cfg, at_db, leads, today, dry_run)
+    rep["monitored"] = {"roles": len(at_db), "filtered": len(mfiltered), "new": noted,
+                        "filtered_examples": [f"{r.company} — {r.title}: {why}" for r, why in mfiltered[:5]]}
     rep["found"] = dict(Counter(r.source for r in roles))
     kept, dropped = S.filter_roles(conn, cfg, roles, today)
     for r, why in dropped:
@@ -195,6 +210,17 @@ def print_report(rep, out=print):
         out(f"  ats: {at.get('boards_ok')}/{at.get('companies')} boards, {at.get('postings')} postings, "
             f"{rep['found'].get('ats', 0)} matching a role keyword"
             + (f"; failed: {', '.join(at['boards_failed'][:5])}" if at.get("boards_failed") else ""))
+    m = rep.get("monitored") or {}
+    if m:
+        mon = rep["sources"].get("monitored") or {}
+        out(f"\nNew roles at companies you're talking to ({len(m.get('new', []))}; "
+            f"{mon.get('boards', 0)} monitored boards, {m.get('roles', 0)} matching roles, "
+            f"{m.get('filtered', 0)} filtered out):")
+        for n in m.get("new", []):
+            out(f"  {n['company']} (lead #{n['lead_id']}, {n['state']}): {n['title']}  {n['url']}"
+                + ("  -> next action today" if n["next_action_today"] else ""))
+        if not m.get("new"):
+            out("  none")
     out(f"\nDropped by reason ({sum(rep['dropped'].values())}):")
     for k, v in sorted(rep["dropped"].items(), key=lambda kv: -kv[1]):
         out(f"  {k:12} {v:4}   e.g. {rep['drop_examples'][k][0]}")

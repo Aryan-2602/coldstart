@@ -962,7 +962,7 @@ def cmd_source(a, conn):
     except B.BankError:
         bank = {"skills": [], "experience": [], "projects": []}
     from . import queue
-    sources = tuple(a.only) if a.only else ("hn", "ats")
+    sources = tuple(a.only) if a.only else ("hn", "ats", "monitored")
     print(f"== source run{' (dry run: no paid lookups, nothing written)' if a.dry_run else ''}: {', '.join(sources)}")
     rep = SR.run(conn, cfg, llm=model, fetch=http.Fetcher(), bank=bank, dry_run=a.dry_run,
                  check=queue.default_checker(a.bounced), sources=sources)
@@ -992,16 +992,33 @@ def cmd_watchlist(a, conn):
         print(f"{e['name']}: " + (f"{e['ats']} board {e['board_token']!r}" if e.get("ats") else
                                   "no public Greenhouse/Lever/Ashby board found (kept, not polled)"))
         return 0
-    # seed: every company from the sent / queued history
-    added = 0
-    for name, domain in W.history_companies(conn):
-        if W.find(companies, name):
-            continue
-        e = W.add(companies, name, domain, fetch=fetch, source="history")
-        added += 1
-        print(f"  {name:30} {domain:25} " + (f"{e['ats']}:{e['board_token']}" if e.get("ats") else "no public board"))
+    if a.action == "prune":
+        kept, removed = W.prune(companies)
+        W.save(path, kept)
+        for name, why in removed:
+            print(f"  removed {name}: {why}")
+        print(f"{len(removed)} removed, {len(kept)} kept")
+        return 0
+    # import
+    if not a.csv:
+        print("error: watchlist import --csv FILE (columns: name, domain)", file=sys.stderr)
+        return 2
+    from .sourcing import monitor as M
+    leads = M.db_leads(conn)
+
+    def in_db(name, domain):
+        from .sourcing.roles import Role
+        return M.lead_for(conn, Role(company=name, title="", source="ats", domain=domain), leads) is not None
+    rep = W.import_csv(companies, a.csv, fetch, in_db)
     W.save(path, companies)
-    print(f"added {added} from your history; {sum(1 for c in companies if c.get('ats'))}/{len(companies)} have a board")
+    for name, ats, token in rep["added"]:
+        print(f"  added   {name:30} {ats}:{token}")
+    for name in rep["no_board"]:
+        print(f"  no board {name:29} (kept; add --ats/--token by hand if it has one)")
+    for name, why in rep["skipped"]:
+        print(f"  skipped {name:30} {why}")
+    print(f"{len(rep['added'])} with a board, {len(rep['no_board'])} without a detectable board, "
+          f"{len(rep['skipped'])} skipped")
     return 0
 
 
@@ -1128,12 +1145,14 @@ def build_parser():
     so = sub.add_parser("source", help="find roles + contacts and feed them to `queue add` (component 7)")
     so.add_argument("action", choices=["run", "report"])
     so.add_argument("--dry-run", action="store_true", help="no paid lookups; write no prospects or leads")
-    so.add_argument("--only", action="append", choices=["hn", "ats"], help="only this source (repeatable)")
+    so.add_argument("--only", action="append", choices=["hn", "ats", "monitored"],
+                    help="only this source (repeatable)")
     so.add_argument("--bounced", default=str(BOUNCED_TXT))
     so.set_defaults(fn=cmd_source)
 
     wl = sub.add_parser("watchlist", help="companies whose public job boards `source run` polls")
-    wl.add_argument("action", choices=["add", "seed", "list"])
+    wl.add_argument("action", choices=["add", "import", "prune", "list"])
+    wl.add_argument("--csv", help="import: CSV with name, domain columns")
     wl.add_argument("name", nargs="?")
     wl.add_argument("--domain")
     wl.add_argument("--ats", choices=["greenhouse", "lever", "ashby"])

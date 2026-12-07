@@ -128,9 +128,22 @@ def _v8_sourcing(conn):
         conn.execute(sql)
 
 
+MONITOR_SQL = ["""CREATE TABLE IF NOT EXISTS monitored_boards (
+    company TEXT PRIMARY KEY, domain TEXT, ats TEXT, board_token TEXT, checked_at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS monitored_roles (
+    url TEXT PRIMARY KEY, company TEXT NOT NULL, title TEXT, lead_id INTEGER REFERENCES leads(id),
+    first_seen TEXT NOT NULL)"""]
+
+
+def _v9_monitored(conn):
+    """Component 7: job boards of companies already in the DB, and the roles already noted there."""
+    for sql in MONITOR_SQL:
+        conn.execute(sql)
+
+
 # version -> migration that brings the DB from version-1 to version
 MIGRATIONS = {2: _v2_gmail, 3: _v3_writer, 4: _v4_draft_error_status, 5: _v5_draft_superseded_status,
-              6: _v6_resume_versions, 7: _v7_gdocs, 8: _v8_sourcing}
+              6: _v6_resume_versions, 7: _v7_gdocs, 8: _v8_sourcing, 9: _v9_monitored}
 LATEST = max(MIGRATIONS)
 
 

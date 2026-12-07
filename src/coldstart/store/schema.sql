@@ -128,6 +128,14 @@ CREATE TABLE IF NOT EXISTS prospects (
 CREATE TABLE IF NOT EXISTS sourcing_credits (
     day TEXT NOT NULL, provider TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, provider)
 );
+-- companies already in the DB: their boards (ATS detection cached) and the roles already noted
+CREATE TABLE IF NOT EXISTS monitored_boards (
+    company TEXT PRIMARY KEY, domain TEXT, ats TEXT, board_token TEXT, checked_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS monitored_roles (
+    url TEXT PRIMARY KEY, company TEXT NOT NULL, title TEXT, lead_id INTEGER REFERENCES leads(id),
+    first_seen TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS source_runs (
     id INTEGER PRIMARY KEY, at TEXT NOT NULL, dry_run INTEGER NOT NULL, report_json TEXT NOT NULL
 );

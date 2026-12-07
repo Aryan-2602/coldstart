@@ -1,15 +1,18 @@
-"""config/watchlist.yaml: companies whose public job boards are polled.
+"""config/watchlist.yaml: NEW target companies whose public job boards are polled for cold prospects.
+Companies already in the DB are not listed here: they're polled as `monitored` (monitor.py).
 
   - {name, domain, ats: greenhouse|lever|ashby, board_token, startup?: bool, employees?: int, source}
 """
+import re
 from pathlib import Path
 
-from .. import addresses
 from ..resume.bank import _yaml
 
 HEADER = """# Companies whose public job boards `coldstart source run` polls (component 7).
 # ats: greenhouse | lever | ashby; board_token: the board's id in its public API URL.
-# `coldstart watchlist add <name> --domain d` probes the three APIs to fill ats/board_token.
+# `coldstart watchlist add <name> --domain d` probes the three APIs to fill ats/board_token;
+# `coldstart watchlist import --csv FILE` (name, domain) adds many. Companies you're already talking to
+# don't belong here: they're monitored automatically.
 """
 
 
@@ -47,15 +50,50 @@ def add(companies, name, domain="", ats=None, token=None, fetch=None, source="ma
     return entry
 
 
-def history_companies(conn):
-    """[(company, domain)] from the leads Aryan has emailed or queued (sent, replied, verified, ...)."""
-    rows = conn.execute("""SELECT l.company, c.email FROM leads l LEFT JOIN contacts c ON c.id = l.contact_id
-                           WHERE l.state NOT IN ('new') ORDER BY l.id""").fetchall()
-    out = {}
-    for r in rows:
-        dom = addresses.domain(r["email"] or "")
-        dom = "" if not dom or addresses.is_free(dom) else dom
-        out.setdefault((r["company"] or "").strip(), dom)
-        if dom and not out[(r["company"] or "").strip()]:
-            out[(r["company"] or "").strip()] = dom
-    return [(c, d) for c, d in out.items() if c]
+NON_HIRING_RE = re.compile(r"\b(venture|ventures|capital|vc|partners|fund|investments?|talent|recruit\w*|"
+                           r"staffing|search|headhunt\w*|placement|agency|consult\w*)\b", re.I)
+NON_HIRING_DOMAIN_RE = re.compile(r"\.vc$|talent|recruit|staffing|partners", re.I)
+
+
+def is_non_hiring(name, domain=""):
+    """VCs, talent networks, recruiting / staffing agencies: they don't hire ML engineers for themselves."""
+    return bool(NON_HIRING_RE.search(name or "") or NON_HIRING_DOMAIN_RE.search(domain or ""))
+
+
+def prune(companies):
+    """(kept, removed [(name, why)]): entries seeded from the DB (source: history) and non-hiring
+    entities go; anything added by hand stays."""
+    kept, removed = [], []
+    for c in companies:
+        if c.get("source") == "history":
+            removed.append((c["name"], "seeded from the DB (those companies are monitored instead)"))
+        elif is_non_hiring(c["name"], c.get("domain", "")):
+            removed.append((c["name"], "not a hiring company (VC / talent network / agency)"))
+        else:
+            kept.append(c)
+    return kept, removed
+
+
+def import_csv(companies, path, fetch, in_db=lambda name, domain: False):
+    """Rows (name, domain) -> watchlist entries with the ATS auto-detected. Returns a report:
+    {added: [(name, ats, token)], no_board: [names], skipped: [(name, why)]}."""
+    import csv
+    rep = {"added": [], "no_board": [], "skipped": []}
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        for row in csv.DictReader(f):
+            row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+            name, domain = row.get("name") or row.get("company") or "", row.get("domain", "")
+            if not name:
+                continue
+            if is_non_hiring(name, domain):
+                rep["skipped"].append((name, "not a hiring company (VC / talent network / agency)"))
+                continue
+            if in_db(name, domain):
+                rep["skipped"].append((name, "already in the DB: monitored, not a new target"))
+                continue
+            e = add(companies, name, domain, fetch=fetch, source="import")
+            if e.get("ats"):
+                rep["added"].append((name, e["ats"], e["board_token"]))
+            else:
+                rep["no_board"].append(name)
+    return rep
