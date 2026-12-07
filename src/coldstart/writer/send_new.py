@@ -75,7 +75,7 @@ def _plan_text(p):
 
 class SendNewRun:
     def __init__(self, conn, cfg, *, gmail, address, now=None, dry_run=False, limit=None, pacer=None,
-                 out=print, logs_dir="data/logs", sleep=None, rand=None):
+                 out=print, logs_dir="data/logs", sleep=None, rand=None, only_drafts=None):
         import random
         import time
         self.conn, self.cfg, self.gmail = conn, cfg, gmail
@@ -92,6 +92,7 @@ class SendNewRun:
         self.report = NewReport(self.now, self.mode)
         self._history = {}
         self._this_run = []      # (normalized address, company) sent or planned in this run
+        self.only_drafts = None if only_drafts is None else set(only_drafts)   # the approval gate's pick
 
     def _now_iso(self):
         return self.now.replace(tzinfo=None).isoformat(timespec="seconds")
@@ -177,11 +178,12 @@ class SendNewRun:
 
     # -- queue
     def queue(self):
-        return self.conn.execute(
+        rows = self.conn.execute(
             """SELECT d.id AS draft_id, d.subject, d.body, l.*, c.email, c.name, c.verified_via
                FROM drafts d JOIN leads l ON l.id = d.lead_id JOIN contacts c ON c.id = l.contact_id
                WHERE d.status = 'approved' AND l.state = 'verified' AND l.origin = 'cold'
                ORDER BY d.id""").fetchall()
+        return rows if self.only_drafts is None else [r for r in rows if r["draft_id"] in self.only_drafts]
 
     def rejected_outstanding(self):
         """Latest rejected draft of each verified lead that has no approved or sent draft."""

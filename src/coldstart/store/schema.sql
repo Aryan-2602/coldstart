@@ -123,7 +123,8 @@ CREATE TABLE IF NOT EXISTS prospects (
     status         TEXT NOT NULL CHECK (status IN ('new', 'queued', 'rejected')),
     reject_reason  TEXT,
     found_at       TEXT NOT NULL,
-    lead_id        INTEGER REFERENCES leads(id)
+    lead_id        INTEGER REFERENCES leads(id),
+    recipient_kind TEXT
 );
 CREATE TABLE IF NOT EXISTS sourcing_credits (
     day TEXT NOT NULL, provider TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, provider)

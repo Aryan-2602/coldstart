@@ -64,14 +64,14 @@ def _save(conn, rep):
 
 
 def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, env=None, out=print,
-        sources=("hn", "ats", "monitored"), detect=A.detect_status, retry_ids=None):
+        sources=("hn", "ats", "monitored"), detect=A.detect_status, retry_ids=None, queue=True):
     """One run; the report is saved (dry runs too). Ctrl-C saves the partial report and raises
     Interrupted(report). retry_ids: re-run only these HN comments (failed batches of the last run)."""
     rep = {"at": datetime.now().isoformat(timespec="seconds"), "dry_run": dry_run, "sources": {}, "found": {},
            "dropped": {}, "drop_examples": {}, "top": [], "contacts": {}, "queue": {}, "credits": {}, "step": "start"}
     try:
         _steps(conn, cfg, rep, llm=llm, fetch=fetch, bank=bank, dry_run=dry_run, today=today or date.today(),
-               check=check, env=env, out=out, sources=sources, detect=detect, retry_ids=retry_ids)
+               check=check, env=env, out=out, sources=sources, detect=detect, retry_ids=retry_ids, queue=queue)
     except KeyboardInterrupt:
         rep["interrupted"] = rep.get("step")
         _save(conn, rep)
@@ -81,7 +81,8 @@ def run(conn, cfg, *, llm, fetch, bank, dry_run=True, today=None, check=None, en
     return rep
 
 
-def _steps(conn, cfg, rep, *, llm, fetch, bank, dry_run, today, check, env, out, sources, detect, retry_ids):
+def _steps(conn, cfg, rep, *, llm, fetch, bank, dry_run, today, check, env, out, sources, detect, retry_ids,
+           queue=True):
     sc = cfg["sourcing"]
     roles = []
     if retry_ids is not None:
@@ -182,10 +183,12 @@ def _steps(conn, cfg, rep, *, llm, fetch, bank, dry_run, today, check, env, out,
     rep["credits"] = {"crustdata": {"used_today": credits.used, "cap": credits.cap}}
     if not dry_run:
         rep["step"] = "write"
-        _write(conn, cfg, accepted, rejected, today, check, rep, out)
+        _write(conn, cfg, accepted, rejected, today, check, rep, out, queue=queue)
 
 
-def _write(conn, cfg, accepted, rejected, today, check, rep, out):
+def _write(conn, cfg, accepted, rejected, today, check, rep, out, queue=True):
+    """Prospects rows. queue=True: accepted ones go through `queue add` now; queue=False: they're stored
+    as status 'new' for a later intake step (intake_new_prospects, the graph's intake node)."""
     now = datetime.now().isoformat(timespec="seconds")
     queued = refused = 0
 
@@ -194,12 +197,19 @@ def _write(conn, cfg, accepted, rejected, today, check, rep, out):
         with conn:
             conn.execute("""INSERT INTO prospects(company, domain, role_title, role_url, source, score, score_json,
                                contact_name, contact_title, contact_email, email_source, email_status,
-                               company_context, status, reject_reason, found_at, lead_id)
-                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                               company_context, status, reject_reason, found_at, lead_id, recipient_kind)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                          (r.company, r.domain, r.title, r.url, r.source, s.score, S.parts_json(s),
                           c.name if c else None, c.title if c else None, c.email if c else None,
                           c.source if c else None, c.email_status if c else None, r.description, status, reason,
-                          now, lead_id))
+                          now, lead_id, recipient_kind(c) if c else None))
+    if not queue:
+        for s, c, _ in accepted:
+            insert(s, c, "new")
+        for s, why in rejected:
+            insert(s, None, "rejected", why)
+        rep["queue"] = {"stored_new": len(accepted)}
+        return
     for s, c, row in accepted:
         res = Q.add_row(conn, cfg, row, check=check, today=today, mailbox=cfg["sender"]["mailbox"])
         if isinstance(res, int):
@@ -212,6 +222,29 @@ def _write(conn, cfg, accepted, rejected, today, check, rep, out):
         insert(s, None, "rejected", why)
     rep["queue"] = {"queued": queued, "refused": refused}
     out(f"  queued {queued} verified lead(s); {refused} refused by queue add")
+
+
+def intake_new_prospects(conn, cfg, *, check, today=None):
+    """`queue add` every prospect with status 'new' (the graph's intake node). Returns
+    {"queued": [(company, email, lead_id)], "refused": [(company, email, reason)]}."""
+    today = today or date.today()
+    out = {"queued": [], "refused": []}
+    for p in conn.execute("SELECT * FROM prospects WHERE status = 'new' ORDER BY score DESC, id").fetchall():
+        row = {"name": p["contact_name"] or "", "first_name": (p["contact_name"] or "").split(" ")[0],
+               "title": p["contact_title"] or "", "company": p["company"], "email": p["contact_email"],
+               "email_status": p["email_status"], "email_source": p["email_source"] if p["email_status"] == "published"
+               else "", "recipient_kind": p["recipient_kind"] or "recruiter", "company_context": p["company_context"],
+               "source": f"sourcing:{p['source']}", "notes": p["role_url"]}
+        res = Q.add_row(conn, cfg, row, check=check, today=today, mailbox=cfg["sender"]["mailbox"])
+        with conn:
+            if isinstance(res, int):
+                conn.execute("UPDATE prospects SET status = 'queued', lead_id = ? WHERE id = ?", (res, p["id"]))
+                out["queued"].append((p["company"], p["contact_email"], res))
+            else:
+                conn.execute("UPDATE prospects SET status = 'rejected', reject_reason = ? WHERE id = ?",
+                             (f"queue add: {res}", p["id"]))
+                out["refused"].append((p["company"], p["contact_email"], res))
+    return out
 
 
 def failed_batch_ids(rep):

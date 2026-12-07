@@ -1,4 +1,6 @@
-"""launchd agent that runs `coldstart run` (sync, follow-ups, new emails) on the configured weekday hours (macOS)."""
+"""launchd agent that runs `coldstart run` (the component 8 graph) at run_hours:run_minute on weekdays (macOS):
+6:05, 7:05 and 8:05 Pacific = RUN 1, 2 and 3. [run] shadow = true (the default) keeps it from writing to
+Gmail until you flip it."""
 import os
 import plistlib
 import subprocess
@@ -7,11 +9,12 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-LABEL = "dev.coldstart.followups"
+LABEL = "dev.coldstart.run"
+OLD_LABELS = ("dev.coldstart.followups",)          # the follow-ups-only job this replaces
 
 
-def plist_path():
-    return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+def plist_path(label=LABEL):
+    return Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
 
 
 def build_plist(cfg, workdir, python=sys.executable):
@@ -47,13 +50,21 @@ def install(cfg, workdir, out=print):
     p.parent.mkdir(parents=True, exist_ok=True)
     (Path(workdir) / "data" / "logs").mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
+    for old in OLD_LABELS:                                 # replace the follow-ups-only job
+        op = plist_path(old)
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(op)], capture_output=True)
+        if op.exists():
+            op.unlink()
+            out(f"removed the old job {op}")
     subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(p)], capture_output=True)  # replace if loaded
     p.write_bytes(plistlib.dumps(build_plist(cfg, workdir)))
     r = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(p)], capture_output=True, text=True)
     if r.returncode != 0:
         out(f"error: launchctl bootstrap failed: {r.stderr.strip()}")
         return 1
-    out(f"installed {p}")
+    out(f"installed {p}: `coldstart run` at " + ", ".join(f"{h}:{cfg['schedule']['run_minute']:02d}"
+                                                       for h in cfg["schedule"]["run_hours"])
+        + f" ({cfg['schedule']['tz']}), " + ("SHADOW (no Gmail writes)" if cfg["run"]["shadow"] else "LIVE"))
     if w := tz_warning(cfg):
         out(w)
     return 0

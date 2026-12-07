@@ -18,7 +18,7 @@ gate before anything is sent.
 | 5 | **First-email writer + critic + sender** — code writes the fixed lines, an LLM writes only a cited middle, a rules → grounding → LLM-judge critic with up to 2 rewrites, Apollo intake, capped and de-duplicated sending | ✅ v0 |
 | 6 | **Resume tailor** — selection and light rephrasing from a reviewed bullet bank (never generation), title/number/term/skill checks plus a meaning judge, rendered by editing a copy of the original Google Doc (identical format, fidelity-checked, 1 page), the same file attached to the first email and its follow-up | ✅ v0 |
 | 7 | **Lead sourcing** — HN Who's Hiring (LLM structures, code verifies verbatim), Greenhouse/Lever/Ashby boards, seniority/visa/location/company filters, explainable fit × evidence score, one contact per company (Apollo verified → Crustdata with a daily credit cap → literal on-page addresses), fed into `queue add` | ✅ v0 |
-| 8 | **Orchestration** — LangGraph graph with an approval interrupt | ⏳ |
+| 8 | **Orchestration** — one LangGraph run (sync → safeguards → follow-ups → source → intake → compose → tailor → approve → send → report), checkpointed per day + RUN, an approval interrupt, shadow mode that compares with what was actually sent | ✅ v0 |
 | 9 | **Dashboard + evals** — reply rate by source, rubric pass rate, resume grounding | ⏳ |
 
 ## Quickstart
@@ -48,7 +48,10 @@ coldstart queue add --csv leads.csv           # Apollo export -> verified cold l
 coldstart compose --all-verified               # write + critique first emails into the outbox (--redo to rewrite)
 coldstart outbox --status approved             # list drafts; `outbox show <id>` for every check
 coldstart send-new --dry-run                   # print what would go out
-coldstart run                                  # sync -> follow-ups -> new emails (what the schedule runs)
+coldstart run                                  # one RUN through the graph (RUN 1/2/3 from the Pacific hour)
+coldstart run --shadow --run-number 1          # everything except Gmail writes, + a comparison with today's sent mail
+coldstart approve                              # [run] approval = review: list the paused RUN's drafts
+coldstart approve --all                        # ... approve them (or `approve <id> ...`, `reject <id> ...`)
 coldstart resume extract           # resume PDF -> resume/bank.yaml (review it, then set reviewed: true)
 coldstart resume markup            # add the PDF's **bold** and [links](url) to bank bullets (keeps your edits)
 coldstart resume check             # validate the bank
@@ -297,6 +300,35 @@ company cooldown, exclusions and the component 1 checker. It never sends anythin
 6. **Output**: `prospects` rows (score breakdown, contact, email source, the posting text as
    `company_context` for component 5's grounding), and the accepted ones go through `queue add`. A dry
    run makes no paid lookups and writes no prospects or leads, only the run report.
+
+## How a RUN is orchestrated (component 8)
+
+`coldstart run` (and the launchd job at 6:05, 7:05 and 8:05 PT on weekdays) runs one LangGraph
+`StateGraph`, checkpointed with `SqliteSaver` in `data/graph.db`. Every node calls the existing
+component code:
+
+| node | what it does |
+|---|---|
+| sync | inbox watcher on every authorized mailbox (Gmail read, DB updated) first, so nothing below acts on stale state |
+| safeguards | bounce safeguard + daily / per-run caps (send-new's rules) |
+| followups | component 4 for due cold leads, with the fresh-thread check |
+| source | component 7 on the `[run] source_runs` (default RUN 1 only); accepted prospects wait as `new` |
+| intake | `queue add` for those prospects (verification, duplicates, cooldowns, exclusions) |
+| compose | component 5 writer + critic for verified leads, up to the remaining cap |
+| tailor | component 6 for approved drafts when `[resume] tailor = true`; a failure keeps the base resume (noted) |
+| approve | `[run] approval = "auto"` passes approved drafts; `"review"` pauses (LangGraph `interrupt()`) until `coldstart approve` / `reject` resumes it |
+| send | send-new for the approved drafts (pacing, retries, attachments) within the caps |
+| report | follow-ups, new emails, replies/bounces, your move (incl. new roles at monitored companies), intake refusals, credits, errors → `data/logs`, emailed to yourself |
+
+A cap of 0, a failed sync (sending is blocked) or no verified leads skips compose → send. A node that
+fails records the error and the run goes on where that's safe. The thread id is `<date>-run<N>`: re-running
+the same RUN that day redoes nothing (a crashed run resumes from its last checkpoint; a paused one waits).
+
+**Shadow** (`--shadow`, and `[run] shadow = true`, the default until you flip it): everything except
+Gmail writes (no send, no draft, the report isn't emailed). The report adds today's Gmail sent mail
+(minus Coldstart's own and mail to yourself) next to what Coldstart would have sent: matches,
+disagreements (a different person at the same company, or an address Coldstart would have refused, with
+the reason), misses, and what only Coldstart planned.
 
 ## Follow-ups (component 4)
 

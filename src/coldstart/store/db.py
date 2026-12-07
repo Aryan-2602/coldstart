@@ -151,10 +151,17 @@ def _v10_ats_cache(conn):
     conn.execute(ATS_CACHE_SQL)
 
 
+def _v11_prospect_kind(conn):
+    """Component 8: prospects keep the recipient kind, so the intake node can queue them later."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(prospects)")}
+    if "recipient_kind" not in cols:
+        conn.execute("ALTER TABLE prospects ADD COLUMN recipient_kind TEXT")
+
+
 # version -> migration that brings the DB from version-1 to version
 MIGRATIONS = {2: _v2_gmail, 3: _v3_writer, 4: _v4_draft_error_status, 5: _v5_draft_superseded_status,
               6: _v6_resume_versions, 7: _v7_gdocs, 8: _v8_sourcing, 9: _v9_monitored,
-              10: _v10_ats_cache}
+              10: _v10_ats_cache, 11: _v11_prospect_kind}
 LATEST = max(MIGRATIONS)
 
 

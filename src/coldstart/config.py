@@ -33,6 +33,10 @@ DEFAULTS = {
         "exclude_companies": [], "exclude_domains": [],
         "step_budget_seconds": 90,            # per board step (watchlist, monitor): the rest is skipped + reported
     },
+    "run": {"shadow": True,                    # everything except Gmail writes, until you flip it
+            "approval": "auto",                # auto | review (review pauses the graph for `coldstart approve`)
+            "source": True, "source_runs": [1],  # component 7 runs in these RUNs only
+            "graph_db": "data/graph.db"},
     "contacts": {"providers": ["apollo_saved", "crustdata", "public_page"], "crustdata_daily_credit_cap": 50,
                  "apollo_require_status": "verified"},
     "first_email": {
@@ -94,6 +98,8 @@ def merge(data):
         raise ConfigError("sourcing.seniority_max must be junior | mid | senior | any")
     if not 0 <= float(cfg["sourcing"]["startup_share"]) <= 1:
         raise ConfigError("sourcing.startup_share must be between 0 and 1")
+    if cfg["run"]["approval"] not in ("auto", "review"):
+        raise ConfigError("run.approval must be 'auto' or 'review'")
     if cfg["followup"]["max_followups"] != 1:
         raise ConfigError("only max_followups = 1 is supported")
     return cfg

@@ -260,30 +260,91 @@ def cmd_send_new(a, conn):
     return 1 if report.errors else 0
 
 
+def _graph_deps(cfg, a, shadow):
+    """Real Gmail / LLM / HTTP / Docs behind the graph's nodes."""
+    from . import queue
+    from .graph.deps import Deps
+    from .sourcing import http
+    from .writer import llm
+    from .writer.llm import RetryingLLM, fallback_from_config
+
+    def tailor(conn, cfg_, lead_id):
+        from types import SimpleNamespace
+        from .resume import versions as V
+        rc = _resume_tailor(SimpleNamespace(arg=str(lead_id), args=[str(lead_id)], jd=None), conn, cfg_,
+                            cfg_["resume"])
+        row = V.latest(conn, lead_id, status=None)
+        return row["status"] if row is not None and rc == 0 else (row["status"] if row else f"exit {rc}")
+
+    def sourcing_llm():
+        seed = cfg["resume"].get("llm_seed")
+        return RetryingLLM(llm.from_config(cfg, temperature=0.0, seed=seed), retries=4, jitter=True,
+                           fallback=fallback_from_config(cfg, temperature=0.0, seed=seed))
+    deps = Deps(cfg=cfg, db_path=a.db, gmail_factory=_gmail_factory(cfg, shadow),
+                mailboxes=[m for m in gauth.MAILBOXES if gauth.is_authorized(m)],
+                now=datetime.fromisoformat(a.now) if getattr(a, "now", None) else None,
+                llm_factory=lambda: llm.from_config(cfg), fetch_factory=http.Fetcher, tailor=tailor,
+                check=queue.default_checker(getattr(a, "bounced", str(BOUNCED_TXT))), logs_dir=str(LOGS),
+                bounced_path=getattr(a, "bounced", str(BOUNCED_TXT)))
+    deps.sourcing_llm_factory = sourcing_llm
+    return deps
+
+
+def _print_run_status(status, state, thread):
+    if status == "already_done":
+        print(f"{thread} already finished today (nodes: {', '.join(state.get('done', []))}); nothing redone. "
+              f"`coldstart report` shows its report.")
+    elif status == "waiting_approval":
+        print(f"{thread} is waiting for approval ([run] approval = review): "
+              f"`coldstart approve --all`, `coldstart approve <draft_id> ...` or `coldstart reject <draft_id>`")
+    elif status == "nothing_waiting":
+        print("no RUN is waiting for approval today")
+    else:
+        print(f"{thread}: {status}; nodes {' -> '.join(state.get('done', []))}"
+              + (f"; {len(state.get('errors', []))} error(s)" if state.get("errors") else ""))
+        rep = (state.get("report") or {}).get("md")
+        if rep:
+            print("\n" + rep)
+
+
 def cmd_run(a, conn):
-    """sync -> follow-ups -> new emails, one combined report (what the schedule runs)."""
-    from .followup.run import FollowupRun
-    from .reporting import publish
-    from .writer.send_new import SendNewRun
+    """One scheduled RUN through the LangGraph graph (component 8): sync -> safeguards -> followups ->
+    source -> intake -> compose -> tailor -> approve -> send -> report."""
+    from .graph import build as G
     if (cfg := _cfg_or_exit()) is None:
         return 2
-    now = datetime.fromisoformat(a.now) if a.now else None
-    boxes = [m for m in gauth.MAILBOXES if gauth.is_authorized(m)]
-    fu = FollowupRun(conn, cfg, gmail_factory=_gmail_factory(cfg, a.dry_run), mailboxes=boxes, now=now,
-                     dry_run=a.dry_run, limit=a.limit, logs_dir=str(LOGS), bounced_path=a.bounced)
-    fu_report = fu.run(publish_report=False)
-    if fu.gmail is None:   # sender mailbox unavailable: log what happened, send nothing new
-        if not a.dry_run:
-            publish(fu_report.markdown(), title="Coldstart run", today=fu.today, logs_dir=LOGS)
-        return 1
-    new = SendNewRun(conn, cfg, gmail=fu.gmail, address=fu.address, now=fu.now, dry_run=a.dry_run,
-                     limit=a.limit, pacer=fu.pacer, logs_dir=str(LOGS))
-    new_report = new.run(publish_report=False)
-    if not a.dry_run:
-        publish(fu_report.markdown() + "\n" + new_report.markdown(), title="Coldstart run", today=fu.today,
-                logs_dir=LOGS, gmail=fu.gmail, address=fu.address, email=cfg["sender"]["mode"] == "send",
-                active=fu_report.active or new_report.active)
-    return 1 if fu_report.errors or new_report.errors else 0
+    shadow = True if (a.shadow or a.dry_run) else cfg["run"]["shadow"]
+    deps = _graph_deps(cfg, a, shadow)
+    status, state, thread = G.start(deps, run_number=a.run_number, shadow=shadow)
+    _print_run_status(status, state, thread)
+    return 1 if state and state.get("errors") else 0
+
+
+def cmd_approve(a, conn):
+    from .graph import build as G
+    if (cfg := _cfg_or_exit()) is None:
+        return 2
+    deps = _graph_deps(cfg, a, cfg["run"]["shadow"])
+    if a.cmd == "reject":
+        decision = {"approve": [], "reject": a.draft_ids}
+    elif a.all:
+        decision = {"approve": "all", "reject": []}
+    elif a.draft_ids:
+        decision = {"approve": a.draft_ids, "reject": []}
+    else:
+        waiting = G.waiting_threads(deps)
+        if not waiting:
+            print("no RUN is waiting for approval today")
+            return 0
+        for tid, drafts in waiting:
+            print(f"{tid} is waiting on {len(drafts)} draft(s):")
+            for d in drafts:
+                print(f"  #{d['draft_id']}  {d['company']} <{d['email']}>  {d['subject']}")
+        print("approve with `coldstart approve --all` or `coldstart approve <id> ...`; `coldstart reject <id>`")
+        return 0
+    status, state, thread = G.resume(deps, decision, thread=a.thread)
+    _print_run_status(status, state or {}, thread)
+    return 0
 
 
 def cmd_queue(a, conn):
@@ -1125,8 +1186,11 @@ def build_parser():
     sn.add_argument("--now", help="pretend it is this ISO time (Pacific if no offset)")
     sn.set_defaults(fn=cmd_send_new)
 
-    rn = sub.add_parser("run", help="sync, follow-ups, then new emails: one scheduled run")
-    rn.add_argument("--dry-run", action="store_true")
+    rn = sub.add_parser("run", help="one scheduled RUN through the orchestration graph (component 8)")
+    rn.add_argument("--run-number", type=int, choices=[1, 2, 3],
+                    help="RUN 1/2/3 (default: from the Pacific hour 6/7/8, like the schedule)")
+    rn.add_argument("--shadow", action="store_true", help="everything except Gmail writes (no send, no draft)")
+    rn.add_argument("--dry-run", action="store_true", help="same as --shadow")
     rn.add_argument("--limit", type=int)
     rn.add_argument("--now")
     rn.add_argument("--bounced", default=str(BOUNCED_TXT))
@@ -1151,6 +1215,17 @@ def build_parser():
     ob.add_argument("draft_id", nargs="?", type=int)
     ob.add_argument("--status", choices=["pending", "approved", "rejected", "sent", "error", "superseded"])
     ob.set_defaults(fn=cmd_outbox)
+
+    ap = sub.add_parser("approve", help="approve drafts of a RUN paused for review ([run] approval = review)")
+    ap.add_argument("draft_ids", nargs="*", type=int)
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--thread", help="the RUN's thread id (default: today's waiting RUN)")
+    ap.set_defaults(fn=cmd_approve)
+    rj = sub.add_parser("reject", help="reject drafts of a RUN paused for review")
+    rj.add_argument("draft_ids", nargs="+", type=int)
+    rj.add_argument("--thread")
+    rj.add_argument("--all", action="store_true", help=argparse.SUPPRESS)
+    rj.set_defaults(fn=cmd_approve)
 
     rp = sub.add_parser("report", help="show what the last run did")
     rp.set_defaults(fn=cmd_report)
