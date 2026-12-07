@@ -1,7 +1,8 @@
 """Filter and score roles (component 7). Every drop records its reason; every score stores its parts.
 
 Drops (first that applies):
-  seniority      title above [sourcing] seniority_max (senior / staff / principal / lead / manager / ...)
+  seniority      title above [sourcing] seniority_max (senior / staff / principal / lead / manager / head /
+                 director / VP / CTO, including "Founding Engineer -> CTO")
   posting        the posting mentions an exclude_if_posting_mentions phrase (the phrase is recorded)
   location       a non-US location, unless remote for the US / anywhere
   excluded       the company's domain is in [exclude] followup_domains or [sourcing] exclude_companies
@@ -11,8 +12,9 @@ Drops (first that applies):
 Score (0-1) = fit x evidence + startup bonus + recency bonus, capped at 1:
   fit       the LLM puts the role in one fit_order category (with a verbatim quote from the posting):
             the first category = 1.0, each next one 1/len(fit_order) less; no category = 0
-  evidence  0.25 + 0.75 x overlap, overlap = the share of the posting's tech terms that Aryan's approved
-            bullets / skills also name (keyword overlap with the bank)
+  evidence  0.25 + 0.75 x overlap x volume: overlap = matched terms / max(the posting's tech terms, 5),
+            volume = min(1, matched / 3) (the posting's tech terms that Aryan's approved bullets / skills
+            also name; a single shared term can't score a role above ~0.45)
   startup   +0.10 for a startup (<= 200 people when known; HN posters are assumed to be startups)
   recency   +0.05 if posted in the last 14 days
 """
@@ -26,7 +28,7 @@ from ..resume import bank as B
 from ..resume.textmatch import has_term
 
 SENIOR_RE = re.compile(r"\b(senior|sr\.?|staff|principal|lead|leader|manager|director|head|vp|vice president|"
-                       r"chief|architect|distinguished|fellow)\b", re.I)
+                       r"chief|architect|distinguished|fellow|cto|ceo|coo|cso|svp|evp)\b", re.I)
 US_RE = re.compile(r"\b(united states|usa|u\.s\.a?\.?|us|us-only|us only|america|san francisco|sf|bay area|"
                    r"new york|nyc|seattle|boston|austin|los angeles|chicago|palo alto|mountain view|menlo park|"
                    r"san jose|san mateo|redwood city|oakland|berkeley|denver|atlanta|miami|san diego|"
@@ -167,13 +169,20 @@ def bank_terms(bank, vocab):
     return {t.lower() for t in vocab if has_term(text, t)}
 
 
+MIN_TERMS = 5          # overlap is measured against at least this many posting terms
+FULL_CREDIT = 3        # matched terms needed for full evidence credit (linear below)
+
+
 def evidence(role, vocab, have):
+    """Overlap needs volume: matched / max(posting terms, 5), x min(1, matched / 3). One shared term
+    (Bantor: "agentic") can't look like a perfect match."""
     text = f"{role.title}\n{role.description}"
     terms = sorted({t.lower() for t in vocab if has_term(text, t)})
     matched = [t for t in terms if t in have]
-    overlap = len(matched) / len(terms) if terms else 0.5
-    return {"role_terms": terms, "matched_terms": matched, "overlap": round(overlap, 3),
-            "evidence": round(0.25 + 0.75 * overlap, 3)}
+    overlap = len(matched) / max(len(terms), MIN_TERMS)
+    volume = min(1.0, len(matched) / FULL_CREDIT)
+    return {"role_terms": terms, "matched_terms": matched, "n_matched": len(matched), "overlap": round(overlap, 3),
+            "volume": round(volume, 3), "evidence": round(0.25 + 0.75 * overlap * volume, 3)}
 
 
 def fit_categories(llm, roles, fit_order, batch=20):

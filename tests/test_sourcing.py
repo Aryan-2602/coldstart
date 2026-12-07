@@ -634,3 +634,49 @@ def test_dry_runs_save_their_report_and_source_report_last_shows_it(conn, cfg, m
     monkeypatch.setattr(cli, "_load_cfg", lambda: cfg)
     assert cli.main(["--db", str(db_path), "source", "report", "--last"]) == 0
     assert "DRY RUN" in capsys.readouterr().out
+
+
+# ---- scoring fixes: evidence volume, seniority, stable ranking ------------------------------------------
+
+def test_a_single_term_match_is_capped():
+    bantor = role(company="Bantor", title="Founding Engineer", source="hn",
+                  description="Part of an agentic workflow for revenue teams.", startup=True)
+    cats = {"0": ("agents/rag/llm apps", "part of an agentic workflow")}
+    cfg_ = config.merge({})
+    s, = S.score_roles(fit_llm(cats), [bantor], BANK | {"experience": [{"id": "x", "bullets": [
+        {"id": "x1", "text": "Built an agentic workflow"}]}]}, cfg_, TODAY)
+    assert s.parts["n_matched"] == 1 and s.parts["volume"] == round(1 / 3, 3) and s.parts["overlap"] == 0.2
+    assert s.score <= 0.6                                              # was 0.983 before the volume rule
+    rich = role(company="Rich", title="ML Engineer", source="hn", startup=True,
+                description="LLM inference with vLLM, CUDA kernels and PyTorch in Python.")
+    r, = S.score_roles(fit_llm({"0": ("llm inference/serving/infra", "LLM inference with vLLM")}), [rich], BANK, cfg_, TODAY)
+    assert r.parts["n_matched"] >= 3 and r.parts["volume"] == 1.0 and r.score > s.score
+    nothing = role(company="Quiet", title="ML Engineer", source="hn", description="Make it faster.", startup=True)
+    q, = S.score_roles(fit_llm({"0": ("agents/rag/llm apps", "Make it faster.")}), [nothing], BANK, cfg_, TODAY)
+    assert q.parts["evidence"] == 0.25                                 # no shared terms: no evidence credit
+
+
+def test_cto_and_founder_to_cto_titles_are_above_mid():
+    for t in ("Founding Engineer → CTO", "Founding Engineer -> CTO", "CTO", "VP of AI", "Head of ML",
+              "Director, Applied AI", "Principal Engineer", "Staff ML Engineer", "ML Lead", "Tech Lead, LLM"):
+        assert S.seniority_drop(t, "mid"), t
+    for t in ("Founding Engineer", "ML Engineer", "AI Engineer (Forward Deployed)", "Applied Scientist"):
+        assert S.seniority_drop(t, "mid") is None, t
+
+
+def test_ranking_is_stable():
+    cats = {str(i): ("agents/rag/llm apps", "We build LLM agents") for i in range(4)}
+    rs = [role(company=c, title="AI Engineer", source="hn", description="We build LLM agents.", startup=True)
+          for c in ("Delta", "alpha", "Charlie", "Bravo")]
+    a = [s.role.company for s in S.score_roles(fit_llm(cats), rs, BANK, config.merge({}), TODAY)]
+    b = [s.role.company for s in S.score_roles(fit_llm(cats), list(reversed(rs)), BANK, config.merge({}), TODAY)]
+    assert a == b == ["alpha", "Bravo", "Charlie", "Delta"]            # equal scores: by company name
+    out = []
+    SR.print_report({"at": "x", "dry_run": True, "sources": {}, "found": {}, "dropped": {}, "drop_examples": {},
+                     "top": [{"company": "Acme", "title": "AI Engineer", "source": "hn", "url": "", "score": 0.5,
+                              "parts": {"fit_category": "agents/rag/llm apps", "fit": 0.83, "fit_quote": "q",
+                                        "overlap": 0.4, "volume": 1.0, "matched_terms": ["llm", "rag", "python"],
+                                        "evidence": 0.55, "startup_basis": "x", "startup_bonus": 0.1,
+                                        "recency_bonus": 0.05}}],
+                     "contacts": {}, "credits": {}}, out=out.append)
+    assert any("0.500 (3 terms)  Acme" in l for l in out)

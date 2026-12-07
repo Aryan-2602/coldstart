@@ -276,9 +276,11 @@ company cooldown, exclusions and the component 1 checker. It never sends anythin
    `exclude_if_posting_mentions` phrase (the phrase is recorded), non-US locations unless remote for the
    US/anywhere, excluded companies/domains, the 14-day company cooldown, and companies already in the DB.
 3. **Score** = fit × evidence + startup + recency, stored per role: the LLM's `fit_order` category
-   (with a verbatim quote; the first category = 1.0, stepping down), × 0.25 + 0.75 × the share of the
-   posting's tech terms your approved bullets and skills also name, + 0.10 for a startup, + 0.05 if
-   posted in the last 14 days.
+   (with a verbatim quote; the first category = 1.0, stepping down), × 0.25 + 0.75 × overlap × volume
+   (overlap = the posting's tech terms your approved bullets and skills also name / max(its terms, 5);
+   volume = min(1, matched / 3), so one shared term can't make a perfect match), + 0.10 for a startup,
+   + 0.05 if posted in the last 14 days. Titles above `seniority_max` include Head of / Director / VP /
+   CTO ("Founding Engineer → CTO").
 4. **Contacts** for the best role per company, `startup_share` of `daily_new_prospects` from startups:
    Apollo saved contacts (verified only), Crustdata people search + enrichment (verified only, stops at
    `crustdata_daily_credit_cap` credits a day), then the company's own careers/team/contact pages

@@ -132,7 +132,7 @@ def _steps(conn, cfg, rep, *, llm, fetch, bank, dry_run, today, check, env, out,
     for s in best[:20]:
         rep["top"].append({"company": s.role.company, "title": s.role.title, "source": s.role.source,
                            "url": s.role.url, "score": s.score, "parts": {k: s.parts[k] for k in (
-                               "fit_category", "fit", "fit_quote", "overlap", "matched_terms", "evidence",
+                               "fit_category", "fit", "fit_quote", "overlap", "matched_terms", "evidence", "volume",
                                "startup_basis", "startup_bonus", "recency_bonus")}})
     rep["step"] = "contacts"
     # contacts: walk startups and others separately so the queue keeps startup_share
@@ -269,9 +269,9 @@ def print_report(rep, out=print):
     out(f"\nScored {rep.get('scored', 0)} roles ({rep.get('zero_fit', 0)} fit no category). Top 20 (one per company):")
     for i, t in enumerate(rep["top"], 1):
         p = t["parts"]
-        out(f"  {i:2}. {t['score']:.3f}  {t['company']} — {t['title']}  [{t['source']}]")
+        out(f"  {i:2}. {t['score']:.3f} ({len(p['matched_terms'])} terms)  {t['company']} — {t['title']}  [{t['source']}]")
         out(f"      fit {p['fit']:.2f} ({p['fit_category']}: {p['fit_quote'][:60]!r}) x evidence {p['evidence']:.2f} "
-            f"(overlap {p['overlap']:.2f}: {', '.join(p['matched_terms'][:6]) or '-'})"
+            f"(overlap {p['overlap']:.2f} x volume {p.get('volume', 1.0):.2f}: {', '.join(p['matched_terms'][:6]) or '-'})"
             f" + startup {p['startup_bonus']:.2f} ({p['startup_basis']}) + recency {p['recency_bonus']:.2f}")
     c = rep["contacts"]
     out(f"\nContacts: tried {c.get('tried', 0)} companies, {c.get('found', 0)} accepted "
