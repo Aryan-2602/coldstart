@@ -9,8 +9,9 @@
                 the company's domain, or the address posted in the HN comment; the page URL is recorded.
                 An address is NEVER constructed or guessed from a pattern.
 
-Preference: a named recruiter/talent person > a founder/CTO (startups) > an engineering lead > a
-careers@-style address. Every accepted contact then runs the component 1 checker (+ MX where DNS works).
+Preference: a named recruiter/talent person > a founder/CTO (startups; an address the hiring post itself
+gives counts as the poster's) > an engineering lead > a careers@-style address. A page address that is
+neither careers-type nor titled (sales@, deals@, customer-rfq@) is not a hiring contact and is skipped. Every accepted contact then runs the component 1 checker (+ MX where DNS works).
 """
 import os
 import re
@@ -49,8 +50,10 @@ class Contact:
     posted: bool = False            # published in the posting itself (beats a page address of the same rank)
 
 
-def rank_of(title, email, startup):
-    """(rank, recipient_kind): lower is better. None for addresses that aren't about hiring."""
+def rank_of(title, email, startup, posted=False):
+    """(rank, recipient_kind): lower is better. None for addresses that aren't about hiring.
+    An address without a known title is accepted only when it is a careers-type address, or when the
+    hiring post itself gave it (at a startup that's usually the founder / hiring engineer)."""
     local = addresses.norm(email).split("@")[0].split("+")[0]
     if title and RECRUITER_RE.search(title):
         return 1, "recruiter"
@@ -62,7 +65,9 @@ def rank_of(title, email, startup):
         return 4, "recruiter"
     if local in GENERIC_LOCALS:
         return None, None
-    return 5, "recruiter"                               # a named address without a known title
+    if posted:
+        return (2, "engineer") if startup else (4, "recruiter")   # the poster asked for applications here
+    return None, None                                   # e.g. sales@ / deals@ / customer-rfq@ on a page
 
 
 def on_domain(email, domain):
@@ -223,7 +228,7 @@ def find_contact(fetch, cfg, role, *, startup, credits=None, check=None, dry_run
             continue
         notes += [f"{prov}: refused {em} ({why})" for em, why in ref]
         for c in got:
-            r, kind = rank_of(c.title, c.email, startup)
+            r, kind = rank_of(c.title, c.email, startup, posted=c.posted)
             if r is None:
                 notes.append(f"{prov}: skipped {c.email} (not a hiring address)")
                 continue

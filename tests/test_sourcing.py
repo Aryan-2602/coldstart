@@ -177,7 +177,7 @@ def test_filters_record_their_reasons(conn, cfg):
     cfg["sourcing"]["exclude_companies"] = ["Rejected Co"]
     kept, dropped = S.filter_roles(conn, cfg, roles, TODAY)
     why = {r.company: reason for r, reason in dropped}
-    assert why["Acme AI"] == "posting mentions 'us citizen'"
+    assert why["Acme AI"] == "posting: mentions 'us citizen'"
     assert why["B"].startswith("seniority:") and why["C"].startswith("location:")
     assert why["E"] == "excluded: domain blocked.ai" and why["Rejected Co"] == "excluded: company Rejected Co"
     assert [r.company for r in kept] == ["D", "F"]
@@ -348,3 +348,12 @@ def test_a_dry_run_writes_no_prospects_or_leads_and_spends_nothing(conn, cfg):
     assert conn.execute("SELECT count(*) FROM leads").fetchone()[0] == 0
     assert conn.execute("SELECT count(*) FROM sourcing_credits").fetchone()[0] == 0
     assert SR.last_report(conn)["dry_run"] is True
+
+
+
+def test_only_hiring_addresses_are_accepted_from_pages():
+    assert CT.rank_of("", "customer-rfq@via.io", True) == (None, None)            # sales inbox on a page
+    assert CT.rank_of("", "deals@leny.com", True) == (None, None)
+    assert CT.rank_of("", "careers@leny.com", True) == (4, "recruiter")
+    assert CT.rank_of("", "kasey@bantor.ai", True, posted=True) == (2, "engineer")  # the HN poster's own address
+    assert CT.rank_of("", "hello@bantor.ai", True, posted=True) == (None, None)

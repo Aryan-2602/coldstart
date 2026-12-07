@@ -78,7 +78,7 @@ def posting_drop(role, phrases):
     text = " ".join((role.title, role.description, role.visa_note, role.location)).lower()
     for p in phrases:
         if p.lower() in text:
-            return f"posting mentions {p!r}"
+            return f"posting: mentions {p!r}"
     return None
 
 
