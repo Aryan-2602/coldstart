@@ -144,6 +144,23 @@ def gemini_classifier(out=print):
     return classify
 
 
+def classify_message(msg, classify=None):
+    """What the sync makes of one inbound message, as one label: bounce (from a mailer daemon) |
+    auto_reply (auto-reply headers / subject) | interview | rejection (the classifier's label) | reply.
+    Mirrors process_thread's order; used by `coldstart eval replies`."""
+    if DAEMON_RE.search(sender(msg)):
+        return "bounce"
+    if is_auto_reply(msg):
+        return "auto_reply"
+    label = None
+    if classify is not None:
+        try:
+            label = classify(f"Subject: {headers(msg).get('subject', '')}\n\n{body_text(msg) or msg.get('snippet', '')}")
+        except Exception:
+            label = None
+    return label if label in ("interview", "rejection") else "reply"
+
+
 # ---- the sync -------------------------------------------------------------
 
 @dataclass

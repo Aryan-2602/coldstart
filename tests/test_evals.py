@@ -1,0 +1,142 @@
+"""Component 9: the eval suite in --offline mode (FakeLLMs, synthetic fixtures; no network)."""
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from coldstart.evals import common as C
+from coldstart.evals import critic_eval, replies_eval, resume_eval, runner, sourcing_eval, writer_eval
+from coldstart.writer.llm import FakeLLM
+
+FIX = C.FIXTURES
+QUIET = dict(out=lambda *_: None)
+
+
+@pytest.fixture
+def cfg():
+    return C.eval_config()
+
+
+def test_fixtures_are_synthetic():
+    """Every address is on the reserved .example TLD (or example.com); no real lead or person data."""
+    for name in ("leads.yaml", "replies.yaml", "candidate.yaml", "critic_set.yaml", "resume_bank.yaml"):
+        text = (FIX / name).read_text()
+        for addr in re.findall(r"[\w.+-]+@[\w.-]+\.\w+", text):
+            assert addr.endswith((".example", "@example.com", "googlemail.com")), (name, addr)
+    assert "evals/fixtures/sourcing_labels.csv" in Path(".gitignore").read_text()
+
+
+def test_critic_set_has_40_plus_labelled_middles_covering_every_failure_type():
+    items = critic_eval.items()
+    labels = {it["label"] for it in items}
+    assert len(items) >= 40 and labels == {"good"} | set(critic_eval.EXPECTED)
+    assert all(sum(it["label"] == lab for it in items) >= 4 for lab in labels)
+
+
+def test_critic_eval_offline_every_good_middle_passes_and_deterministic_failures_are_caught(cfg):
+    res = critic_eval.run(cfg, critic_eval.offline_judge(), **QUIET)
+    assert res["false_rejections"] == [] and res["precision"]["rate"] == 1.0
+    by = res["by_type"]
+    for lab in ("number_swap", "banned_phrase", "invented_reason"):
+        assert by[lab]["recall"]["rate"] == 1.0, lab
+    assert by["wrong_link"]["recall"]["k"] == 0          # only an LLM judge can see these: offline, none caught
+    assert "| hard_part |" in res["md"]
+
+
+def test_critic_eval_counts_a_judge_rejection(cfg):
+    strict = FakeLLM({"honesty": {"score": 2, "reason": "x"}, "specificity": {"score": 5, "reason": "x"},
+                      "tone": {"score": 5, "reason": "x"}, "unsupported_statements": []})
+    res = critic_eval.run(cfg, strict, **QUIET)
+    assert res["recall"]["rate"] == 1.0 and len(res["false_rejections"]) == res["n_good"]
+    assert res["precision"]["k"] == res["n_failures"]
+
+
+def test_writer_eval_offline(cfg):
+    res = writer_eval.run(cfg, lambda: writer_eval.offline_llm(), runs=2, sleep=lambda s: None, **QUIET)
+    assert res["n"] == 20 and res["first_attempt_pass"]["rate"] == 1.0 and res["final_pass"]["rate"] == 1.0
+    assert res["judge_score_stdev_across_runs"] == {"honesty": 0.0, "specificity": 0.0, "tone": 0.0}
+    assert 50 <= res["words"]["min"] <= res["words"]["max"] <= 90
+
+
+def test_resume_eval_offline_is_grounded_deterministic_and_contradiction_free():
+    from coldstart.resume import bank as B
+    full = resume_eval.offline_bank()
+    res = resume_eval.run(C.eval_config(), full, B.eligible(full), lambda: resume_eval.offline_llm(full),
+                          fit=resume_eval.offline_fit, runs=2, sleep=lambda s: None, **QUIET)
+    assert res["n"] == 10 and res["grounding_pass"]["rate"] == 1.0 and res["one_page"]["rate"] == 1.0
+    assert res["deterministic"]["rate"] == 1.0 and res["contradictions_on_page"] == 0
+
+
+def test_resume_eval_flags_nondeterminism_and_contradictions():
+    rows = [{"jd": "J1", "run": 1, "grounded": True, "approved": True, "codes": [], "gaps": [], "selection": "a",
+             "pages": 1, "fill": 0.98, "bottom": 750.0, "estimate": "x", "contradictions": [("a1", "a2")]},
+            {"jd": "J1", "run": 2, "grounded": True, "approved": True, "codes": [], "gaps": [], "selection": "b",
+             "pages": 2, "fill": 1.02, "bottom": 770.0, "estimate": "x", "contradictions": []}]
+    res = resume_eval.summarize(rows, 2)
+    assert res["deterministic"]["rate"] == 0.0 and res["nondeterministic_jds"] == ["J1"]
+    assert res["contradictions_on_page"] == 1 and res["one_page"]["rate"] == 0.5
+
+
+def test_page_contradictions_finds_two_bullets_that_disagree():
+    sel = {"bullets": {"acme": [{"bank_id": "a1", "text": "Cut latency by 40% with caching"},
+                                {"bank_id": "a2", "text": "Cut latency by 25% with caching"}]}}
+    assert resume_eval.page_contradictions(sel, {"projects": []}) == [("a1", "a2")]
+
+
+def test_sourcing_eval_skips_without_labels_and_scores_with_them(tmp_path, cfg):
+    res = sourcing_eval.run(cfg, FakeLLM({"roles": []}), {}, path=tmp_path / "missing.csv", **QUIET)
+    assert res["skipped"] and "sourcing_labels.example.csv" in res["note"] and str(tmp_path) not in res["note"]
+    csv = tmp_path / "labels.csv"
+    csv.write_text((FIX / "sourcing_labels.example.csv").read_text())
+    from coldstart.resume import bank as B
+    bank = B.eligible(resume_eval.offline_bank())
+
+    def fit(system, user):          # the good roles get the top category, the bad ones none
+        ids = re.findall(r"=== (\d+) === (.+?):", user)
+        good = {"Harborlight", "Fernmoss", "Quillwork"}
+        quote = {"Harborlight": "batching", "Fernmoss": "ranking metrics", "Quillwork": "LoRA"}
+        return {"roles": [{"id": k, "category": cfg["sourcing"]["fit_order"][0], "quote": quote[c]}
+                          for k, c in ids if c in good]}
+    res = sourcing_eval.run(cfg, FakeLLM(fit), bank, path=csv, **QUIET)
+    assert res["n"] == 5 and res["n_good"] == 3 and res["auc"] == 1.0
+    assert res["precision_at_10"] == {"rate": 0.6, "k": 3, "n": 5}
+
+
+def test_auc_and_precision_helpers():
+    assert C.auc([0.9, 0.8, 0.1], [1, 0, 0]) == 1.0 and C.auc([0.1, 0.9], [1, 0]) == 0.0
+    assert C.auc([0.5, 0.5], [1, 0]) == 0.5 and C.auc([1.0], [1]) is None
+    assert C.precision_at([0.9, 0.1, 0.5], [1, 1, 0], 2) == {"rate": 0.5, "k": 1, "n": 2}
+
+
+def test_replies_eval_offline_uses_header_rules_and_a_classifier_when_given():
+    res = replies_eval.run(None, **QUIET)
+    assert res["by_label"]["bounce"]["rate"] == 1.0 and res["by_label"]["auto_reply"]["rate"] == 1.0
+    assert res["by_label"]["interview"]["k"] == 0          # no classifier: interviews read as plain replies
+
+    def classify(text):
+        t = text.lower()
+        return "interview" if re.search(r"call|interview|screen|chat", t) else (
+            "rejection" if re.search(r"unfortunately|other candidates|won't|can't move|not be able", t) else "other")
+    res = replies_eval.run(classify, **QUIET)
+    assert res["by_label"]["interview"]["rate"] == 1.0 and res["by_label"]["rejection"]["rate"] == 1.0
+
+
+def test_runner_offline_writes_dated_md_and_json_without_real_data(tmp_path):
+    from datetime import date
+    results, md, js = runner.run("all", runs=1, offline=True, out_dir=tmp_path, today=date(2026, 12, 9),
+                                 sleep=lambda s: None, **QUIET)
+    assert md == tmp_path / "2026-12-09.md" and js == tmp_path / "2026-12-09.json"
+    text = md.read_text()
+    for h in ("## Critic", "## Writer", "## Resume", "## Sourcing", "## Replies", "Mode: **offline"):
+        assert h in text
+    data = json.loads(js.read_text())
+    assert set(data) == {"date", *runner.SUITES} and data["sourcing"]["skipped"] is True
+    assert str(Path.home()) not in text and str(Path.home()) not in js.read_text()
+
+
+def test_eval_cli_offline(tmp_path, monkeypatch, capsys):
+    from coldstart import cli
+    monkeypatch.setattr(C, "RESULTS", tmp_path)
+    assert cli.main(["--db", str(tmp_path / "c.db"), "eval", "replies", "--offline", "--runs", "1"]) == 0
+    assert "wrote" in capsys.readouterr().out and list(tmp_path.glob("*.md"))

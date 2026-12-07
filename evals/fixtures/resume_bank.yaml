@@ -1,0 +1,54 @@
+# SYNTHETIC bullet bank (an invented candidate) for the OFFLINE resume eval. Real-mode evals use your
+# reviewed bank from [resume] bank_path; only metrics are written to evals/results.
+reviewed: true
+main_source: main.pdf
+header: {name: Sam Example, email: sam@example.com, links: []}
+education: []
+experience:
+  - id: northwind
+    org: Northwind Labs
+    official_title: ML Engineer
+    approved_titles: [ML Engineer, Machine Learning Engineer]
+    dates: Jan 2025-Present
+    location: Remote
+    source: main.pdf
+    bullets:
+      - {id: n1, text: "Built a retrieval evaluation harness covering 12 ranking metrics across 4 datasets", tags: [], numbers: ["12", "4"]}
+      - {id: n2, text: "Cut p95 search latency by 38% by caching embeddings in Redis", tags: [], numbers: ["95", "38"]}
+      - {id: n3, text: "Trained learning-to-rank models in PyTorch on 2 million labeled queries", tags: [], numbers: ["2"]}
+  - id: brightline
+    org: Brightline Health
+    official_title: Software Engineer Intern
+    approved_titles: [Software Engineer Intern]
+    dates: Jun 2024-Aug 2024
+    location: Boston
+    source: main.pdf
+    bullets:
+      - {id: b1, text: "Shipped a FastAPI document parsing service handling 40 requests per second", tags: [], numbers: ["40"]}
+      - {id: b2, text: "Containerized 3 services with Docker and deployed them on AWS ECS", tags: [], numbers: ["3"]}
+projects:
+  - id: turbine
+    name: Turbine
+    link: https://example.com/turbine
+    tags: []
+    source: main.pdf
+    bullets:
+      - {id: t1, text: "LLM inference server with paged KV cache and speculative decoding, 3x throughput over a naive baseline", tags: [], numbers: ["3"]}
+      - {id: t2, text: "INT8 quantization cut KV cache memory by 2x with no measurable quality loss", tags: [], numbers: ["8", "2"]}
+  - id: lexicon
+    name: Lexicon
+    link: https://example.com/lexicon
+    tags: []
+    source: main.pdf
+    bullets:
+      - {id: x1, text: "LoRA fine-tune of a 7B model for contract clause classification, 91% macro F1", tags: [], numbers: ["7", "91"]}
+skills:
+  - {name: Python, category: Languages, level: expert, source: main.pdf}
+  - {name: SQL, category: Languages, level: proficient, source: main.pdf}
+  - {name: PyTorch, category: Frameworks, level: proficient, source: main.pdf}
+  - {name: Hugging Face Transformers, category: Frameworks, level: proficient, source: main.pdf}
+  - {name: scikit-learn, category: Frameworks, level: proficient, source: main.pdf}
+skill_categories:
+  - {label: Languages, source: main.pdf}
+  - {label: Frameworks, source: main.pdf}
+achievements: []

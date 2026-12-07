@@ -1,0 +1,6 @@
+company,title,location,description,label,posted_at,source,startup
+Harborlight,ML Engineer - Inference,Remote (US),"We serve open-weight LLMs at low latency. You will work on batching, KV cache management, quantization and speculative decoding in Python and PyTorch.",good,2026-12-01,ats,yes
+Fernmoss,Applied Scientist - Search Evaluation,"New York, NY","Build offline ranking metrics, evaluation datasets and retrieval experiments. Python, SQL, embeddings.",good,2026-11-28,hn,yes
+Gravelpoint Insurance,Senior Actuarial Analyst,"Hartford, CT","Pricing models for commercial lines; Excel, SAS and regulatory filings.",bad,2026-11-20,ats,no
+Quillwork,NLP Engineer,"San Francisco, CA","Fine-tune language models with LoRA for clause extraction from scanned contracts; Hugging Face Transformers and PyTorch.",good,2026-12-03,hn,yes
+Mossbank Retail,Store Systems Administrator,"Dallas, TX","Maintain point-of-sale hardware and Windows servers across 40 stores.",bad,2026-11-15,ats,no

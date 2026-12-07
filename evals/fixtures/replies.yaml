@@ -1,0 +1,45 @@
+# SYNTHETIC inbound messages (invented senders, .example domains) labelled with what the inbox watcher
+# should make of them: reply | auto_reply | bounce | interview | rejection.
+messages:
+  - {id: B1, label: bounce, from: "Mail Delivery Subsystem <mailer-daemon@googlemail.com>", subject: "Delivery Status Notification (Failure)",
+     body: "Address not found. Your message wasn't delivered to maya@quillwork.example because the address couldn't be found."}
+  - {id: B2, label: bounce, from: "postmaster@harborlight.example", subject: "Undeliverable: USC MS Data Science, ML engineer",
+     body: "Delivery has failed to these recipients or groups: tomas@harborlight.example"}
+  - {id: B3, label: bounce, from: "Mail Delivery System <MAILER-DAEMON@mx.fernmoss.example>", subject: "Returned mail: see transcript for details",
+     body: "The original message was received but could not be delivered. 550 5.1.1 User unknown"}
+  - {id: B4, label: bounce, from: "mailer-daemon@outlook.example", subject: "Message not delivered",
+     body: "Your message to ike@brambleby.example couldn't be delivered. The mailbox is full."}
+  - {id: A1, label: auto_reply, from: "Leo Brandt <leo@orchardsignal.example>", subject: "Automatic reply: USC MS Data Science, ML engineer",
+     headers: {Auto-Submitted: auto-replied}, body: "I'm out of the office until Monday with limited access to email."}
+  - {id: A2, label: auto_reply, from: "Grace Pemberton <grace@saltmarsh.example>", subject: "Out of Office: Re: ML roles",
+     body: "Thanks for your note. I am on leave and will respond when I return."}
+  - {id: A3, label: auto_reply, from: "careers@lanternfish.example", subject: "Thanks for contacting Lanternfish Health",
+     headers: {X-Autoreply: "yes"}, body: "We received your message. Our team reviews every application and will be in touch if there is a fit."}
+  - {id: A4, label: auto_reply, from: "Nora Fairbanks <nora@tidewater.example>", subject: "Re: NLP engineer, interested in Tidewater",
+     headers: {Precedence: auto_reply}, body: "I'm travelling this week. For urgent matters contact the recruiting team."}
+  - {id: I1, label: interview, from: "Tomas Reyes <tomas@harborlight.example>", subject: "Re: ML engineer, interested in Harborlight",
+     body: "Thanks Sam, this looks relevant. Could you do a 30 minute call on Thursday or Friday? Here is my calendar link."}
+  - {id: I2, label: interview, from: "Dana Whitcombe <dana@fernmoss.example>", subject: "Re: Applied scientist role",
+     body: "Hi Sam, we'd love to set up a first-round interview with our hiring manager. What times work for you next week?"}
+  - {id: I3, label: interview, from: "Ike Nakamura <ike@brambleby.example>", subject: "Re: Founding AI engineer",
+     body: "Let's chat. I've sent an invite for a technical screen on Tuesday at 2pm PT; reply if that doesn't work."}
+  - {id: I4, label: interview, from: "Ravi Castellanos <ravi@copperline.example>", subject: "Re: perception ML engineer",
+     body: "Your inference work is interesting. Can we schedule a quick phone screen? Please pick a slot that suits you."}
+  - {id: R1, label: rejection, from: "Maya Lindqvist <maya@quillwork.example>", subject: "Re: ML engineer at Quillwork",
+     body: "Thanks for reaching out. Unfortunately we're not hiring for this role at the moment and won't be moving forward."}
+  - {id: R2, label: rejection, from: "Nora Fairbanks <nora@tidewater.example>", subject: "Re: NLP engineer",
+     body: "After reviewing your background, we've decided to pursue other candidates whose experience more closely matches our needs."}
+  - {id: R3, label: rejection, from: "Leo Brandt <leo@orchardsignal.example>", subject: "Re: search ML",
+     body: "We've filled the position, so we won't be able to proceed. I'll keep your resume on file. Best of luck."}
+  - {id: R4, label: rejection, from: "Grace Pemberton <grace@saltmarsh.example>", subject: "Re: data engineer",
+     body: "We are only considering candidates with US work authorization without sponsorship, so we can't move forward."}
+  - {id: P1, label: reply, from: "Priya Holloway <priya@nimbusridge.example>", subject: "Re: portfolio companies hiring",
+     body: "Happy to share. Two of our companies are hiring ML engineers; I'll forward your note to their founders."}
+  - {id: P2, label: reply, from: "Dana Whitcombe <dana@fernmoss.example>", subject: "Re: Applied scientist role",
+     body: "Thanks! Quick question before I pass this on: are you open to relocating to Boston?"}
+  - {id: P3, label: reply, from: "Ike Nakamura <ike@brambleby.example>", subject: "Re: Founding AI engineer",
+     body: "Thanks for the note. I've passed your resume to our CTO, who leads hiring for this team."}
+  - {id: P4, label: reply, from: "Tomas Reyes <tomas@harborlight.example>", subject: "Re: inference",
+     body: "Which quantization scheme did you use for the KV cache, and how did you measure quality loss?"}
+  - {id: P5, label: reply, from: "Maya Lindqvist <maya@quillwork.example>", subject: "Re: clause extraction",
+     body: "Thanks Sam. Can you send a link to your Lexicon write-up? I'd like to share it with the team."}

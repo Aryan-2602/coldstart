@@ -11,3 +11,6 @@ secrets/
 
 config/outreach.toml
 config/watchlist.yaml
+
+# eval labels on real roles (hand-labelled); synthetic fixtures are committed
+evals/fixtures/sourcing_labels.csv

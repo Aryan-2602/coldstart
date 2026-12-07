@@ -142,6 +142,10 @@ CREATE TABLE IF NOT EXISTS ats_cache (
     domain TEXT PRIMARY KEY, ats TEXT, token TEXT,
     status TEXT NOT NULL CHECK (status IN ('found', 'none', 'error')), checked_at TEXT NOT NULL
 );
+-- component 9: days the bounce safeguard reduced the daily cap
+CREATE TABLE IF NOT EXISTS safeguard_trips (
+    day TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT, PRIMARY KEY (day, kind)
+);
 CREATE TABLE IF NOT EXISTS source_runs (
     id INTEGER PRIMARY KEY, at TEXT NOT NULL, dry_run INTEGER NOT NULL, report_json TEXT NOT NULL
 );

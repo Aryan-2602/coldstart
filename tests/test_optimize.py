@@ -557,3 +557,12 @@ def test_house_bold_uses_the_standard_resumes_tech_names():
     assert out == "Containerized services with **Docker** and Kubernetes on **NVIDIA** GPUs"   # Kubernetes: not
     std = bk["experience"][0]["bullets"][0]                                                   # on the standard resume
     assert BB.house_style(bk, std, std["text"]) == std["text"]
+
+
+def test_predict_only_plans_the_page_without_copying_editing_or_exporting(cfg, tmp_path):
+    bk = bank2()
+    res, g, geo = render(cfg, tmp_path, bk, llm_sel(), predict_only=True)
+    assert [c[0] for c in g.calls if c[0] in ("copy", "batch_update", "delete", "export_pdf", "folder")] == []
+    assert res.doc_id is None and res.problems == [] and not (tmp_path / "out.pdf").exists()
+    it = res.report["iterations"][-1]
+    assert it["predicted"] and it["pages"] == 1 and res.report["capacity"]["bottom"] <= geo.capacity

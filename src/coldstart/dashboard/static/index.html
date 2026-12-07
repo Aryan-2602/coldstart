@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coldstart dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-0: #f4f3f0; --surface-1: #fcfcfb; --border: #e2e0da;
+    --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #8a8984;
+    --series-1: #2a78d6; --low-n: #c9c7c0; --grid: #ebe9e4;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --surface-0: #121211; --surface-1: #1a1a19; --border: #2e2e2c;
+      --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8d8c85;
+      --series-1: #3987e5; --low-n: #4a4945; --grid: #2a2a28;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+  .viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh; padding: 24px; }
+  header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  .sub, .note { color: var(--text-secondary); font-size: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; margin-top: 16px; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .wide { grid-column: 1 / -1; }
+  .tiles { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+  .tile { flex: 1 1 150px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .l { color: var(--text-secondary); font-size: 12px; }
+  .low { color: var(--text-muted); }
+  .low .v::after { content: " (n<10)"; font-size: 11px; font-weight: 400; }
+  canvas { max-height: 260px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  th { color: var(--text-secondary); font-weight: 500; }
+  td.num, th.num { text-align: right; }
+  details { margin-top: 8px; } summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
+  .err { color: #e34948; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>Coldstart</h1>
+    <span class="sub" id="meta">loading…</span>
+  </header>
+  <div class="note">Every rate shows its n. Rates with n &lt; 10 are greyed out and marked “n&lt;10”: too few to read anything into.</div>
+
+  <div class="grid">
+    <section class="card wide">
+      <h2>Funnel</h2>
+      <div class="note">Stages are cumulative: a lead that was sent also counts as drafted and approved, even if it was written outside Coldstart.</div>
+      <canvas id="funnel"></canvas>
+      <details><summary>table</summary><table id="funnel-t"></table></details>
+    </section>
+
+    <section class="card">
+      <h2>Reply rate</h2>
+      <div class="note">Of delivered cold emails (sent, not bounced).</div>
+      <div class="tiles" id="reply-tiles"></div>
+    </section>
+    <section class="card"><h2>Reply rate by source</h2><canvas id="r-source"></canvas><details><summary>table</summary><table id="r-source-t"></table></details></section>
+    <section class="card"><h2>Reply rate by recipient</h2><canvas id="r-recipient"></canvas><details><summary>table</summary><table id="r-recipient-t"></table></details></section>
+    <section class="card"><h2>Reply rate: tailored vs base resume</h2><canvas id="r-resume"></canvas><details><summary>table</summary><table id="r-resume-t"></table></details></section>
+    <section class="card"><h2>Reply rate: first email vs follow-up</h2><div class="note">Follow-up: replies that came after a follow-up, of leads followed up.</div><canvas id="r-email"></canvas><details><summary>table</summary><table id="r-email-t"></table></details></section>
+
+    <section class="card"><h2>Bounce rate by source</h2><div class="tiles" id="bounce-tiles"></div><canvas id="b-source"></canvas><details><summary>table</summary><table id="b-source-t"></table></details></section>
+    <section class="card"><h2>Safeguard trips per week</h2><div class="note" id="sg-note"></div><canvas id="sg"></canvas><details><summary>table</summary><table id="sg-t"></table></details></section>
+
+    <section class="card wide">
+      <h2>Quality</h2>
+      <div class="tiles" id="q-tiles"></div>
+    </section>
+    <section class="card"><h2>Draft rejection reasons (top 10)</h2><canvas id="reasons"></canvas><details><summary>table</summary><table id="reasons-t"></table></details></section>
+    <section class="card"><h2>Market signal: skills jobs ask for that you lack</h2><div class="note" id="gaps-note"></div><canvas id="gaps"></canvas><details><summary>table</summary><table id="gaps-t"></table></details></section>
+
+    <section class="card wide">
+      <h2>Your move</h2>
+      <div class="note">Oldest first; age = days since the last activity.</div>
+      <table id="actions"></table>
+    </section>
+  </div>
+</div>
+
+<script>
+const css = n => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(n).trim();
+const pct = r => r && r.rate !== null && r.rate !== undefined ? `${Math.round(r.rate * 100)}%` : 'n/a';
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+
+function baseOpts(max, fmt) {
+  return {
+    indexAxis: 'y', responsive: true, maintainAspectRatio: false, animation: false,
+    plugins: { legend: { display: false },
+               tooltip: { callbacks: { label: fmt } } },
+    scales: {
+      x: { beginAtZero: true, max, grid: { color: css('--grid') }, ticks: { color: css('--text-secondary') } },
+      y: { grid: { display: false }, ticks: { color: css('--text-primary') } } },
+  };
+}
+function sizeFor(canvas, n) { canvas.parentElement.style.minHeight = ''; canvas.style.height = Math.max(90, 34 * n + 40) + 'px'; }
+
+function rateChart(id, rows) {
+  const c = document.getElementById(id);
+  sizeFor(c, rows.length);
+  new Chart(c, {
+    type: 'bar',
+    data: { labels: rows.map(r => `${r.group}  (n=${r.n}${r.low_n ? ', n<10' : ''})`),
+            datasets: [{ data: rows.map(r => r.rate === null ? 0 : r.rate * 100),
+                         backgroundColor: rows.map(r => r.low_n ? css('--low-n') : css('--series-1')),
+                         borderRadius: 4, borderSkipped: false, barThickness: 18 }] },
+    options: baseOpts(100, ctx => { const r = rows[ctx.dataIndex]; return ` ${pct(r)} (${r.k}/${r.n})${r.low_n ? ' – n<10' : ''}`; }),
+  });
+  table(id + '-t', ['group', 'rate', 'k', 'n'], rows.map(r => [r.group, pct(r), r.k, r.n]), rows.map(r => r.low_n));
+}
+function countChart(id, labels, values, unit) {
+  const c = document.getElementById(id);
+  sizeFor(c, labels.length);
+  new Chart(c, {
+    type: 'bar',
+    data: { labels, datasets: [{ data: values, backgroundColor: css('--series-1'), borderRadius: 4, borderSkipped: false, barThickness: 18 }] },
+    options: baseOpts(undefined, ctx => ` ${ctx.raw} ${unit}`),
+  });
+}
+function table(id, head, rows, low) {
+  const t = document.getElementById(id);
+  t.innerHTML = '<tr>' + head.map((h, i) => `<th class="${i ? 'num' : ''}">${esc(h)}</th>`).join('') + '</tr>' +
+    rows.map((r, j) => `<tr class="${low && low[j] ? 'low' : ''}">` + r.map((v, i) => `<td class="${i ? 'num' : ''}">${esc(v)}</td>`).join('') + '</tr>').join('');
+}
+function tile(label, value, n, low) {
+  return `<div class="tile ${low ? 'low' : ''}"><div class="v">${esc(value)}</div><div class="l">${esc(label)}${n !== undefined ? ` · n=${n}` : ''}</div></div>`;
+}
+
+fetch('/api/metrics').then(r => r.ok ? r.json() : r.text().then(t => Promise.reject(t))).then(m => {
+  document.getElementById('meta').textContent = `${m.cold_leads} cold leads · as of ${m.generated_at.replace('T', ' ')}`;
+
+  const f = m.funnel;
+  const fc = document.getElementById('funnel'); sizeFor(fc, f.length);
+  new Chart(fc, { type: 'bar',
+    data: { labels: f.map(s => s.stage), datasets: [{ data: f.map(s => s.count), backgroundColor: css('--series-1'), borderRadius: 4, borderSkipped: false, barThickness: 20 }] },
+    options: baseOpts(undefined, ctx => { const s = f[ctx.dataIndex]; return ` ${s.count}` + (s.conversion ? ` · ${pct(s.conversion)} of ${f[ctx.dataIndex - 1].stage}` : ''); }) });
+  table('funnel-t', ['stage', 'count', 'conversion from previous'], f.map(s => [s.stage, s.count, s.conversion ? `${pct(s.conversion)} (n=${s.conversion.n})` : '–']),
+        f.map(s => s.conversion && s.conversion.low_n));
+
+  const R = m.replies, md = R.median_days_to_first_reply;
+  document.getElementById('reply-tiles').innerHTML =
+    tile('reply rate', pct(R.overall), R.overall.n, R.overall.low_n) +
+    tile('median days to first reply', md.value ?? 'n/a', md.n, md.low_n);
+  rateChart('r-source', R.by_source); rateChart('r-recipient', R.by_recipient);
+  rateChart('r-resume', R.by_resume); rateChart('r-email', R.by_email);
+
+  const D = m.deliverability;
+  document.getElementById('bounce-tiles').innerHTML = tile('bounce rate', pct(D.bounce_rate), D.bounce_rate.n, D.bounce_rate.low_n);
+  rateChart('b-source', D.bounce_by_source);
+  document.getElementById('sg-note').textContent = D.safeguard_recorded
+    ? 'Days the bounce safeguard cut the daily cap (recorded since schema v12), with bounce notices that week.'
+    : 'Not recorded yet: this DB predates schema v12 (run any coldstart command to migrate it).';
+  const W = D.safeguard_trips_per_week;
+  countChart('sg', W.map(w => w.week), W.map(w => w.trips), 'trip day(s)');
+  table('sg-t', ['week', 'trip days', 'bounces'], W.map(w => [w.week, w.trips, w.bounces]));
+
+  const Q = m.quality;
+  document.getElementById('q-tiles').innerHTML =
+    tile('critic pass on the first attempt', pct(Q.critic_first_attempt_pass), Q.critic_first_attempt_pass.n, Q.critic_first_attempt_pass.low_n) +
+    tile('rewrites per approved draft', Q.rewrites_per_approved.value ?? 'n/a', Q.rewrites_per_approved.n, Q.rewrites_per_approved.low_n) +
+    tile('tailored resume fill (mean)', Q.resume_fill.value === null ? 'n/a' : `${Math.round(Q.resume_fill.value * 100)}%`, Q.resume_fill.n, Q.resume_fill.low_n) +
+    tile('fidelity failures', pct(Q.fidelity_failures), Q.fidelity_failures.n, Q.fidelity_failures.low_n) +
+    tile('tailor failures by stage', Object.entries(Q.resume_failure_stages).map(([k, v]) => `${k} ${v}`).join(', ') || 'none');
+  countChart('reasons', Q.rejection_reasons.map(r => r.reason), Q.rejection_reasons.map(r => r.count), 'rejected drafts');
+  table('reasons-t', ['reason', 'rejected drafts'], Q.rejection_reasons.map(r => [r.reason, r.count]));
+
+  const G = m.market;
+  document.getElementById('gaps-note').textContent = `Resume gaps across ${G.jobs} tailored job(s), each job counted once.` + (G.jobs < 10 ? ' n<10: anecdotal.' : '');
+  countChart('gaps', G.gaps.map(g => g.skill), G.gaps.map(g => g.jobs), 'job(s)');
+  table('gaps-t', ['skill', 'jobs'], G.gaps.map(g => [g.skill, g.jobs]));
+
+  table('actions', ['company', 'contact', 'state', 'due', 'age (days)'],
+        m.actions.map(a => [a.company, a.contact, a.state, a.due ?? '', a.age_days ?? '']));
+}).catch(e => { document.getElementById('meta').innerHTML = `<span class="err">failed to load metrics: ${esc(e)}</span>`; });
+</script>
+</body>
+</html>

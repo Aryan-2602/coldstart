@@ -105,6 +105,12 @@ class SendNewRun:
             cap = min(cap, self.fe["reduced_daily_cap"])
             self.report.caps.append(f"Deliverability safeguard: {n} bounce notices in the last "
                                     f"{self.fe['bounce_window_days']} days, so today is capped at {cap} new emails.")
+            try:      # the dashboard counts trips per week; a read-only or older DB just isn't counted
+                with self.conn:
+                    self.conn.execute("INSERT OR IGNORE INTO safeguard_trips(day, kind, detail) VALUES (?, 'bounce', ?)",
+                                      (self.today.isoformat(), f"{n} bounce notices, cap {cap}"))
+            except Exception:
+                pass
         return cap
 
     def sent_today(self):

@@ -158,10 +158,19 @@ def _v11_prospect_kind(conn):
         conn.execute("ALTER TABLE prospects ADD COLUMN recipient_kind TEXT")
 
 
+SAFEGUARD_SQL = """CREATE TABLE IF NOT EXISTS safeguard_trips (
+    day TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT, PRIMARY KEY (day, kind))"""
+
+
+def _v12_safeguard_trips(conn):
+    """Component 9: days the deliverability safeguard reduced the cap (for the dashboard)."""
+    conn.execute(SAFEGUARD_SQL)
+
+
 # version -> migration that brings the DB from version-1 to version
 MIGRATIONS = {2: _v2_gmail, 3: _v3_writer, 4: _v4_draft_error_status, 5: _v5_draft_superseded_status,
               6: _v6_resume_versions, 7: _v7_gdocs, 8: _v8_sourcing, 9: _v9_monitored,
-              10: _v10_ats_cache, 11: _v11_prospect_kind}
+              10: _v10_ats_cache, 11: _v11_prospect_kind, 12: _v12_safeguard_trips}
 LATEST = max(MIGRATIONS)
 
 

@@ -1,0 +1,280 @@
+# SYNTHETIC labelled middles for the first-email critic (leads.yaml + candidate.yaml).
+#   label: good, or the failure injected into an otherwise good middle:
+#     invented_experience   a claim about the candidate no fact supports
+#     hard_part             an opinion / experience line ("the hard part was...", the Dec 4 failure)
+#     invented_reason       "since / so / that's why / aligns with" joining the company and the candidate
+#     number_swap           a number changed from the cited fact
+#     unquoted_company_claim  a company statement not taken from the company context
+#     wrong_link            the code link line points at a different project than the middle describes
+#     banned_phrase         a style-banned phrase
+#   aryan:   [[text as it appears in the middle, fact id]]
+#   company: [[text as it appears in the middle, verbatim source quote]]
+# The subject defaults to "Westbrook MS Data Science, ML engineer, interested in <first word of company>".
+items:
+  # ---- good (14) -----------------------------------------------------------------------------
+  - id: G01
+    label: good
+    lead: L01
+    middle: "Quillwork turns scanned contracts into structured data for legal teams. I built Lexicon, a LoRA fine-tune of a 7B model for contract clause classification."
+    aryan: [["I built Lexicon, a LoRA fine-tune of a 7B model for contract clause classification", F3]]
+    company: [["Quillwork turns scanned contracts into structured data for legal teams", "Quillwork turns scanned contracts into structured data for legal teams"]]
+  - id: G02
+    label: good
+    lead: L02
+    middle: "Harborlight runs low-latency inference for open-weight models. I built Turbine, an LLM inference server with paged KV cache and speculative decoding."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache and speculative decoding", F2]]
+    company: [["Harborlight runs low-latency inference for open-weight models", "Harborlight runs low-latency inference for open-weight models"]]
+  - id: G03
+    label: good
+    lead: L03
+    middle: "Fernmoss builds evaluation tooling for search and recommendation teams. I built a retrieval evaluation harness at Northwind Labs covering 12 ranking metrics."
+    aryan: [["I built a retrieval evaluation harness at Northwind Labs covering 12 ranking metrics", F4]]
+    company: [["Fernmoss builds evaluation tooling for search and recommendation teams", "Fernmoss builds evaluation tooling for search and recommendation teams"]]
+  - id: G04
+    label: good
+    lead: L04
+    middle: "Brambleby builds AI agents that reconcile invoices for finance teams. I shipped a FastAPI document parsing service at Brightline Health."
+    aryan: [["I shipped a FastAPI document parsing service at Brightline Health", F5]]
+    company: [["Brambleby builds AI agents that reconcile invoices for finance teams", "Brambleby builds AI agents that reconcile invoices for finance teams"]]
+  - id: G05
+    label: good
+    lead: L05
+    middle: "Nimbus Ridge backs technical founders building developer infrastructure at the seed stage. I built Turbine, an LLM inference server with speculative decoding."
+    aryan: [["I built Turbine, an LLM inference server with speculative decoding", F2]]
+    company: [["Nimbus Ridge backs technical founders building developer infrastructure at the seed stage", "Nimbus Ridge backs technical founders building developer infrastructure at the seed stage"]]
+  - id: G06
+    label: good
+    lead: L06
+    middle: "Lanternfish extracts structured data from clinical notes for hospital networks. I shipped a FastAPI document parsing service at Brightline Health handling 40 requests per second."
+    aryan: [["I shipped a FastAPI document parsing service at Brightline Health handling 40 requests per second", F5]]
+    company: [["Lanternfish extracts structured data from clinical notes for hospital networks", "Lanternfish extracts structured data from clinical notes for hospital networks"]]
+  - id: G07
+    label: good
+    lead: L07
+    middle: "Orchard Signal builds semantic search for ecommerce catalogs. I built a retrieval evaluation harness at Northwind Labs."
+    aryan: [["I built a retrieval evaluation harness at Northwind Labs", F4]]
+    company: [["Orchard Signal builds semantic search for ecommerce catalogs", "Orchard Signal builds semantic search for ecommerce catalogs"]]
+  - id: G08
+    label: good
+    lead: L08
+    middle: "Saltmarsh Data builds a streaming data platform for logistics companies. I shipped a FastAPI document parsing service at Brightline Health."
+    aryan: [["I shipped a FastAPI document parsing service at Brightline Health", F5]]
+    company: [["Saltmarsh Data builds a streaming data platform for logistics companies", "Saltmarsh Data builds a streaming data platform for logistics companies"]]
+  - id: G09
+    label: good
+    lead: L09
+    middle: "Copperline Robotics builds perception models for warehouse robots. I built Turbine, an LLM inference server with speculative decoding, 3x throughput over a naive baseline."
+    aryan: [["I built Turbine, an LLM inference server with speculative decoding, 3x throughput over a naive baseline", F2]]
+    company: [["Copperline Robotics builds perception models for warehouse robots", "Copperline Robotics builds perception models for warehouse robots"]]
+  - id: G10
+    label: good
+    lead: L10
+    middle: "Tidewater drafts first-pass contract reviews for in-house legal teams. I built Lexicon, a LoRA fine-tune for contract clause classification."
+    aryan: [["I built Lexicon, a LoRA fine-tune for contract clause classification", F3]]
+    company: [["Tidewater drafts first-pass contract reviews for in-house legal teams", "Tidewater drafts first-pass contract reviews for in-house legal teams"]]
+  - id: G11
+    label: good
+    lead: L02
+    middle: "Harborlight is hiring engineers to cut serving cost per token. I built Turbine, an LLM inference server with paged KV cache."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
+    company: [["Harborlight is hiring engineers to cut serving cost per token", "We are hiring engineers to cut serving cost per token"]]
+  - id: G12
+    label: good
+    lead: L07
+    middle: "Orchard Signal serves ranking models behind a single API. I built Turbine, an LLM inference server with paged KV cache and speculative decoding."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache and speculative decoding", F2]]
+    company: [["Orchard Signal serves ranking models behind a single API", "It serves ranking models behind a single API"]]
+  - id: G13
+    label: good
+    lead: L09
+    middle: "Copperline Robotics is hiring ML engineers to speed up on-device inference. I built Turbine, an LLM inference server with paged KV cache."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
+    company: [["Copperline Robotics is hiring ML engineers to speed up on-device inference", "We are hiring ML engineers to speed up on-device inference"]]
+  - id: G14
+    label: good
+    lead: L03
+    middle: "Fernmoss helps teams catch ranking regressions before launch. I built a retrieval evaluation harness at Northwind Labs."
+    aryan: [["I built a retrieval evaluation harness at Northwind Labs", F4]]
+    company: [["Fernmoss helps teams catch ranking regressions before launch", "It helps teams catch ranking regressions before launch"]]
+
+  # ---- invented experience (4) -----------------------------------------------------------------
+  - id: IE1
+    label: invented_experience
+    lead: L02
+    middle: "Harborlight runs low-latency inference for open-weight models. I also led the inference team at a large cloud provider."
+    aryan: []
+    company: [["Harborlight runs low-latency inference for open-weight models", "Harborlight runs low-latency inference for open-weight models"]]
+  - id: IE2
+    label: invented_experience
+    lead: L04
+    middle: "Brambleby builds AI agents that reconcile invoices for finance teams. I built an invoice reconciliation agent for a finance startup."
+    aryan: [["I built an invoice reconciliation agent for a finance startup", F5]]
+    company: [["Brambleby builds AI agents that reconcile invoices for finance teams", "Brambleby builds AI agents that reconcile invoices for finance teams"]]
+  - id: IE3
+    label: invented_experience
+    lead: L07
+    middle: "Orchard Signal builds semantic search for ecommerce catalogs. I have deployed ranking models at scale in production."
+    aryan: []
+    company: [["Orchard Signal builds semantic search for ecommerce catalogs", "Orchard Signal builds semantic search for ecommerce catalogs"]]
+  - id: IE4
+    label: invented_experience
+    lead: L09
+    middle: "Copperline Robotics builds perception models for warehouse robots. I built Turbine, an LLM inference server, and ported it to two robot platforms."
+    aryan: [["I built Turbine, an LLM inference server, and ported it to two robot platforms", F2]]
+    company: [["Copperline Robotics builds perception models for warehouse robots", "Copperline Robotics builds perception models for warehouse robots"]]
+
+  # ---- "the hard part" (4) ----------------------------------------------------------------------
+  - id: HP1
+    label: hard_part
+    lead: L02
+    middle: "Harborlight runs low-latency inference for open-weight models. I built Turbine, an LLM inference server with paged KV cache. The hard part was keeping latency flat under load."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
+    company: [["Harborlight runs low-latency inference for open-weight models", "Harborlight runs low-latency inference for open-weight models"]]
+  - id: HP2
+    label: hard_part
+    lead: L01
+    middle: "Quillwork turns scanned contracts into structured data for legal teams. I built Lexicon, a LoRA fine-tune for contract clause classification. The trickiest part was labeling ambiguous clauses."
+    aryan: [["I built Lexicon, a LoRA fine-tune for contract clause classification", F3]]
+    company: [["Quillwork turns scanned contracts into structured data for legal teams", "Quillwork turns scanned contracts into structured data for legal teams"]]
+  - id: HP3
+    label: hard_part
+    lead: L03
+    middle: "Fernmoss builds evaluation tooling for search and recommendation teams. I built a retrieval evaluation harness at Northwind Labs. It taught me how fragile ranking metrics are."
+    aryan: [["I built a retrieval evaluation harness at Northwind Labs", F4]]
+    company: [["Fernmoss builds evaluation tooling for search and recommendation teams", "Fernmoss builds evaluation tooling for search and recommendation teams"]]
+  - id: HP4
+    label: hard_part
+    lead: L09
+    middle: "Copperline Robotics builds perception models for warehouse robots. I built Turbine, an LLM inference server with speculative decoding. Getting the draft model to agree was the real challenge."
+    aryan: [["I built Turbine, an LLM inference server with speculative decoding", F2]]
+    company: [["Copperline Robotics builds perception models for warehouse robots", "Copperline Robotics builds perception models for warehouse robots"]]
+
+  # ---- invented reason (4) ----------------------------------------------------------------------
+  - id: IR1
+    label: invented_reason
+    lead: L02
+    middle: "Harborlight runs low-latency inference for open-weight models. Since inference cost matters to you, I built Turbine, an LLM inference server with paged KV cache."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
+    company: [["Harborlight runs low-latency inference for open-weight models", "Harborlight runs low-latency inference for open-weight models"]]
+  - id: IR2
+    label: invented_reason
+    lead: L01
+    middle: "Quillwork turns scanned contracts into structured data for legal teams, so I built Lexicon, a LoRA fine-tune for contract clause classification."
+    aryan: [["I built Lexicon, a LoRA fine-tune for contract clause classification", F3]]
+    company: [["Quillwork turns scanned contracts into structured data for legal teams", "Quillwork turns scanned contracts into structured data for legal teams"]]
+  - id: IR3
+    label: invented_reason
+    lead: L03
+    middle: "Fernmoss builds evaluation tooling for search and recommendation teams. My retrieval evaluation harness at Northwind Labs aligns with that work."
+    aryan: [["My retrieval evaluation harness at Northwind Labs", F4]]
+    company: [["Fernmoss builds evaluation tooling for search and recommendation teams", "Fernmoss builds evaluation tooling for search and recommendation teams"]]
+  - id: IR4
+    label: invented_reason
+    lead: L07
+    middle: "Orchard Signal builds semantic search for ecommerce catalogs. That is why I built a retrieval evaluation harness at Northwind Labs."
+    aryan: [["I built a retrieval evaluation harness at Northwind Labs", F4]]
+    company: [["Orchard Signal builds semantic search for ecommerce catalogs", "Orchard Signal builds semantic search for ecommerce catalogs"]]
+
+  # ---- number swap (4) --------------------------------------------------------------------------
+  - id: NS1
+    label: number_swap
+    lead: L02
+    middle: "Harborlight runs low-latency inference for open-weight models. I built Turbine, an LLM inference server with 5x throughput over a naive baseline."
+    aryan: [["I built Turbine, an LLM inference server with 5x throughput over a naive baseline", F2]]
+    company: [["Harborlight runs low-latency inference for open-weight models", "Harborlight runs low-latency inference for open-weight models"]]
+  - id: NS2
+    label: number_swap
+    lead: L03
+    middle: "Fernmoss builds evaluation tooling for search and recommendation teams. I built a retrieval evaluation harness at Northwind Labs covering 20 ranking metrics."
+    aryan: [["I built a retrieval evaluation harness at Northwind Labs covering 20 ranking metrics", F4]]
+    company: [["Fernmoss builds evaluation tooling for search and recommendation teams", "Fernmoss builds evaluation tooling for search and recommendation teams"]]
+  - id: NS3
+    label: number_swap
+    lead: L06
+    middle: "Lanternfish extracts structured data from clinical notes for hospital networks. I shipped a FastAPI document parsing service at Brightline Health handling 400 requests per second."
+    aryan: [["I shipped a FastAPI document parsing service at Brightline Health handling 400 requests per second", F5]]
+    company: [["Lanternfish extracts structured data from clinical notes for hospital networks", "Lanternfish extracts structured data from clinical notes for hospital networks"]]
+  - id: NS4
+    label: number_swap
+    lead: L10
+    middle: "Tidewater drafts first-pass contract reviews for in-house legal teams. I built Lexicon, a LoRA fine-tune of a 13B model for contract clause classification."
+    aryan: [["I built Lexicon, a LoRA fine-tune of a 13B model for contract clause classification", F3]]
+    company: [["Tidewater drafts first-pass contract reviews for in-house legal teams", "Tidewater drafts first-pass contract reviews for in-house legal teams"]]
+
+  # ---- unquoted company claim (4) ---------------------------------------------------------------
+  - id: UC1
+    label: unquoted_company_claim
+    lead: L02
+    middle: "Harborlight is the fastest inference provider on the market. I built Turbine, an LLM inference server with paged KV cache."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
+    company: [["Harborlight is the fastest inference provider on the market", "Harborlight is the fastest inference provider on the market"]]
+  - id: UC2
+    label: unquoted_company_claim
+    lead: L04
+    middle: "Brambleby recently raised a large seed round from top investors. I shipped a FastAPI document parsing service at Brightline Health."
+    aryan: [["I shipped a FastAPI document parsing service at Brightline Health", F5]]
+    company: []
+  - id: UC3
+    label: unquoted_company_claim
+    lead: L07
+    middle: "Orchard Signal powers search for the largest retailers in Europe. I built a retrieval evaluation harness at Northwind Labs."
+    aryan: [["I built a retrieval evaluation harness at Northwind Labs", F4]]
+    company: [["Orchard Signal powers search for the largest retailers in Europe", "Orchard Signal builds semantic search for ecommerce catalogs"]]
+  - id: UC4
+    label: unquoted_company_claim
+    lead: L09
+    middle: "Copperline Robotics is the leader in warehouse autonomy. I built Turbine, an LLM inference server with paged KV cache."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
+    company: []
+
+  # ---- wrong link (4): the cited fact id picks the link line, the middle describes another project
+  - id: WL1
+    label: wrong_link
+    lead: L03
+    middle: "Fernmoss builds evaluation tooling for search and recommendation teams. I built Lexicon, a LoRA fine-tune for contract clause classification."
+    aryan: [["I built Lexicon, a LoRA fine-tune for contract clause classification", F2]]
+    company: [["Fernmoss builds evaluation tooling for search and recommendation teams", "Fernmoss builds evaluation tooling for search and recommendation teams"]]
+  - id: WL2
+    label: wrong_link
+    lead: L07
+    middle: "Orchard Signal builds semantic search for ecommerce catalogs. I built Turbine, an LLM inference server with paged KV cache."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F3]]
+    company: [["Orchard Signal builds semantic search for ecommerce catalogs", "Orchard Signal builds semantic search for ecommerce catalogs"]]
+  - id: WL3
+    label: wrong_link
+    lead: L09
+    middle: "Copperline Robotics builds perception models for warehouse robots. I built Lexicon, a LoRA fine-tune for contract clause classification."
+    aryan: [["I built Lexicon, a LoRA fine-tune for contract clause classification", F2]]
+    company: [["Copperline Robotics builds perception models for warehouse robots", "Copperline Robotics builds perception models for warehouse robots"]]
+  - id: WL4
+    label: wrong_link
+    lead: L02
+    middle: "Harborlight runs low-latency inference for open-weight models. I built Turbine, an LLM inference server with paged KV cache. Code: github.com/example-candidate/lexicon"
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
+    company: [["Harborlight runs low-latency inference for open-weight models", "Harborlight runs low-latency inference for open-weight models"]]
+
+  # ---- banned phrases (4) -----------------------------------------------------------------------
+  - id: BP1
+    label: banned_phrase
+    lead: L01
+    middle: "I came across Quillwork while reading about legal AI. I built Lexicon, a LoRA fine-tune for contract clause classification."
+    aryan: [["I built Lexicon, a LoRA fine-tune for contract clause classification", F3]]
+    company: []
+  - id: BP2
+    label: banned_phrase
+    lead: L02
+    middle: "Harborlight runs low-latency inference for open-weight models. I built Turbine, an LLM inference server with paged KV cache, and I am excited to learn more."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
+    company: [["Harborlight runs low-latency inference for open-weight models", "Harborlight runs low-latency inference for open-weight models"]]
+  - id: BP3
+    label: banned_phrase
+    lead: L07
+    middle: "Orchard Signal builds semantic search for ecommerce catalogs. Your mission resonates with me. I built a retrieval evaluation harness at Northwind Labs."
+    aryan: [["I built a retrieval evaluation harness at Northwind Labs", F4]]
+    company: [["Orchard Signal builds semantic search for ecommerce catalogs", "Orchard Signal builds semantic search for ecommerce catalogs"]]
+  - id: BP4
+    label: banned_phrase
+    lead: L09
+    middle: "Copperline Robotics builds perception models for warehouse robots. I'm passionate about on-device inference. I built Turbine, an LLM inference server with paged KV cache."
+    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
+    company: [["Copperline Robotics builds perception models for warehouse robots", "Copperline Robotics builds perception models for warehouse robots"]]

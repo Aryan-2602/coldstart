@@ -1,0 +1,37 @@
+# SYNTHETIC job descriptions (invented companies) for the resume eval.
+jds:
+  - id: J1
+    company: Harborlight
+    title: ML Engineer, Inference
+    text: |
+      Harborlight runs low-latency inference for open-weight models. You will profile and optimize LLM serving:
+      batching, KV cache management, quantization and speculative decoding. You will own latency and cost
+      dashboards and ship changes to production on Kubernetes. Python and PyTorch required; CUDA or Triton a plus.
+  - id: J2
+    company: Fernmoss
+    title: Applied Scientist, Search Evaluation
+    text: |
+      Fernmoss builds evaluation tooling for search and recommendation teams. You will design offline ranking
+      metrics, build evaluation datasets, run A/B analyses and turn findings into product changes. Strong Python,
+      SQL and statistics; experience with retrieval, embeddings and learning-to-rank.
+  - id: J3
+    company: Tidewater Legal AI
+    title: NLP Engineer
+    text: |
+      Tidewater drafts first-pass contract reviews for in-house legal teams. You will fine-tune language models on
+      clause data with LoRA, build labeling workflows, and evaluate extraction quality. Experience with Hugging Face
+      Transformers, PyTorch and document parsing. Python required.
+  - id: J4
+    company: Brambleby
+    title: Founding AI Engineer
+    text: |
+      Brambleby builds AI agents that reconcile invoices for finance teams. You will build agent workflows with tool
+      calling, retrieval over vendor documents, and evaluation harnesses. You will deploy services with FastAPI,
+      Docker and AWS, and own monitoring in production.
+  - id: J5
+    company: Saltmarsh Data
+    title: Data Engineer, ML Platform
+    text: |
+      Saltmarsh Data builds a streaming data platform for logistics companies. You will build batch and streaming
+      pipelines with Spark and Kafka, manage feature stores on GCP, and support ML training jobs. SQL, Python and
+      Airflow required; Terraform a plus.

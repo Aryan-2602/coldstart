@@ -1,0 +1,83 @@
+# SYNTHETIC leads: invented companies, people and addresses (the .example TLD is reserved and never
+# resolves). Never put a real lead here.
+leads:
+  - id: L01
+    company: Quillwork
+    name: Maya Lindqvist
+    first_name: Maya
+    title: Staff ML Engineer
+    email: maya@quillwork.example
+    recipient_kind: engineer
+    company_context: "Quillwork turns scanned contracts into structured data for legal teams. We are hiring ML engineers to improve clause extraction."
+  - id: L02
+    company: Harborlight
+    name: Tomas Reyes
+    first_name: Tomas
+    title: Head of Engineering
+    email: tomas@harborlight.example
+    recipient_kind: engineer
+    company_context: "Harborlight runs low-latency inference for open-weight models. We are hiring engineers to cut serving cost per token."
+  - id: L03
+    company: Fernmoss
+    name: Dana Whitcombe
+    first_name: Dana
+    title: Technical Recruiter
+    email: dana@fernmoss.example
+    recipient_kind: recruiter
+    company_context: "Fernmoss builds evaluation tooling for search and recommendation teams. It helps teams catch ranking regressions before launch."
+  - id: L04
+    company: Brambleby
+    name: Ike Nakamura
+    first_name: Ike
+    title: Founding Engineer
+    email: ike@brambleby.example
+    recipient_kind: engineer
+    company_context: "Brambleby builds AI agents that reconcile invoices for finance teams. Our agents read vendor documents and flag mismatches."
+  - id: L05
+    company: Nimbus Ridge Capital
+    name: Priya Holloway
+    first_name: Priya
+    title: Partner
+    email: priya@nimbusridge.example
+    recipient_kind: vc
+    company_context: "Nimbus Ridge backs technical founders building developer infrastructure at the seed stage."
+  - id: L06
+    company: Lanternfish Health
+    name: ""
+    first_name: ""
+    title: ""
+    email: careers@lanternfish.example
+    recipient_kind: recruiter
+    company_context: "Lanternfish extracts structured data from clinical notes for hospital networks. We are hiring applied ML engineers."
+  - id: L07
+    company: Orchard Signal
+    name: Leo Brandt
+    first_name: Leo
+    title: ML Lead
+    email: leo@orchardsignal.example
+    recipient_kind: engineer
+    company_context: "Orchard Signal builds semantic search for ecommerce catalogs. It serves ranking models behind a single API."
+  - id: L08
+    company: Saltmarsh Data
+    name: Grace Pemberton
+    first_name: Grace
+    title: Talent Partner
+    email: grace@saltmarsh.example
+    recipient_kind: nontech_recruiter
+    company_context: "Saltmarsh Data builds a streaming data platform for logistics companies. We are hiring engineers for our document ingestion APIs."
+  - id: L09
+    company: Copperline Robotics
+    name: Ravi Castellanos
+    first_name: Ravi
+    title: Perception Lead
+    email: ravi@copperline.example
+    recipient_kind: engineer
+    company_context: "Copperline Robotics builds perception models for warehouse robots. We are hiring ML engineers to speed up on-device inference."
+  - id: L10
+    company: Tidewater Legal AI
+    name: Nora Fairbanks
+    first_name: Nora
+    title: Recruiter
+    email: nora@tidewater.example
+    recipient_kind: recruiter
+    company_context: "Tidewater drafts first-pass contract reviews for in-house legal teams. We are hiring engineers to fine-tune models on clause data."

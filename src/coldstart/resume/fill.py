@@ -268,7 +268,10 @@ def diff_units(layout, plan, blocks, full_bank):
 def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path, original_pdf, base_pdf,
                      main_source, job_text, keywords, fidelity=FID.check, ats=None, out=print,
                      measure_factory=Measure, export_check=measure_pdf, widow_rewriter=None, geometry=None,
-                     cands=None):
+                     cands=None, predict_only=False):
+    """predict_only: plan the page with the layout model and stop there (no copy, no edit, no export;
+    the template is only read). Used by `coldstart eval resume`: bottom = the base export's bottom
+    moved by (planned lines - base lines) x LINE; doc_id and pdf are None / b""."""
     g = Guarded(client, rc["template_doc_id"])
     template = g.get(g.template_id)                    # read-only
     fonts = template_fonts(template)
@@ -336,7 +339,7 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
             idx = B.bullet_index(bank)
             texts.update({bid: B.house_style(bank, idx[bid][1], t) if bid in idx else t for bid, t in accepted.items()})
 
-    folder = g.folder(rc["out_folder_name"])
+    folder = None if predict_only else g.folder(rc["out_folder_name"])
     iterations, rng = [], (lo, hi)
     for attempt in range(2):
         for it in range(MAX_ITER):
@@ -350,6 +353,13 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
             bad = B.punctuation_violations(full_bank, selection)
             if bad:
                 raise GDocsError(f"bullets break the standard resume's punctuation: {bad}")
+            if predict_only:
+                bottom = geometry.bottom + (plan.lines - base) * LINE
+                n_pages = 1 if bottom <= geometry.capacity else 2
+                iterations.append({"lines": plan.lines, "range": list(rng), "pages": n_pages,
+                                   "bottom": round(bottom, 1), "predicted": True})
+                doc_id, pdf = None, b""
+                break
             doc_id = g.copy(g.template_id, doc_name(company, day), folder)
             layout = map_layout(g.get(doc_id), full_bank, main_source)
             if layout.problems:
@@ -383,6 +393,9 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
             break
         else:
             raise GDocsError(f"no fit in {MAX_ITER} iterations: {iterations}")
+        if predict_only:
+            problems = []
+            break
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         Path(out_path).write_bytes(pdf)
         problems = list(fidelity(original_pdf, pdf))

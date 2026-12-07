@@ -19,12 +19,12 @@ gate before anything is sent.
 | 6 | **Resume tailor** — selection and light rephrasing from a reviewed bullet bank (never generation), title/number/term/skill checks plus a meaning judge, rendered by editing a copy of the original Google Doc (identical format, fidelity-checked, 1 page), the same file attached to the first email and its follow-up | ✅ v0 |
 | 7 | **Lead sourcing** — HN Who's Hiring (LLM structures, code verifies verbatim), Greenhouse/Lever/Ashby boards, seniority/visa/location/company filters, explainable fit × evidence score, one contact per company (Apollo verified → Crustdata with a daily credit cap → literal on-page addresses), fed into `queue add` | ✅ v0 |
 | 8 | **Orchestration** — one LangGraph run (sync → safeguards → follow-ups → source → intake → compose → tailor → approve → send → report), checkpointed per day + RUN, an approval interrupt, shadow mode that compares with what was actually sent | ✅ v0 |
-| 9 | **Dashboard + evals** — reply rate by source, rubric pass rate, resume grounding | ⏳ |
+| 9 | **Dashboard + evals** — local read-only dashboard (funnel, reply rates by source / recipient / resume / follow-up, deliverability, quality, market gaps, your move; n on every rate), and an eval suite on synthetic fixtures (critic precision/recall by failure type, writer stability, resume grounding / fill / determinism, sourcing precision@10 + AUC, reply classification) | ✅ v0 |
 
 ## Quickstart
 
 ```bash
-pip install -e ".[dev,dns,gmail,llm,resume]"
+pip install -e ".[dev,dns,gmail,llm,resume,graph,dashboard]"
 coldstart-verify careers@buildq.ai jane@gmial.com --suppress data/bounced.txt --sent data/sent.txt
 
 coldstart db init                  # data/coldstart.db (or $COLDSTART_DB)
@@ -351,6 +351,49 @@ person, same company / different person (and who Coldstart chose), task sends Co
 **refused** (with the reason: already emailed, cooldown, excluded, checker), task-only, Coldstart-only, and
 the task's in-thread replies / follow-ups listed separately. A tailor failure is reported with its reason
 (the critic violation, fidelity problem or page overflow), not just "rejected".
+
+## Dashboard (component 9)
+
+`coldstart dashboard [--port 8765]` serves one page on `http://127.0.0.1:8765` (FastAPI, Chart.js). It
+binds to localhost only, refuses non-local clients, and opens the DB read-only for every request.
+
+| panel | what it shows |
+|---|---|
+| Funnel | sourced → verified → drafted → approved → sent → replied → interviewing, with conversion % (stages are cumulative) |
+| Reply rate | overall, and by source (hn / ats / apollo / crustdata / manual), recipient (named person / generic inbox / vc), tailored vs base resume, first email vs follow-up; median days to the first reply |
+| Deliverability | bounce rate by source; days the bounce safeguard cut the cap, per week (`safeguard_trips`, schema v12) |
+| Quality | critic pass rate on the first attempt, top 10 rejection reasons, rewrites per approved draft, tailored-resume fill, fidelity failures, tailor failures by stage |
+| Market signal | the resume `gaps` (skills jobs ask for that the bank lacks), counted once per tailored job |
+| Your move | leads waiting on you, with their age in days, oldest first |
+
+Every rate shows its n; rates with n < 10 are greyed out and marked “n<10”.
+
+## Evals (component 9)
+
+```bash
+coldstart eval all --runs 3          # the configured LLM on the synthetic fixtures
+coldstart eval critic                # or writer | resume | sourcing | replies
+coldstart eval all --offline         # FakeLLMs, no network (what the tests run)
+```
+
+Results go to `evals/results/<date>.md` + `.json` (metrics only). Fixtures in `evals/fixtures/` are
+synthetic: an invented candidate (`candidate.yaml`), 10 invented leads on `.example` domains, 42 labelled
+middles, 5 job descriptions, 21 inbound messages. The only real-data inputs stay on your machine: the
+resume eval reads your reviewed bank and your template (read-only, `render_optimized(predict_only=True)`:
+no copy, edit or export), and the sourcing eval reads `evals/fixtures/sourcing_labels.csv` (git-ignored;
+~30 real roles you label good/bad by hand, role text only; see `sourcing_labels.example.csv`).
+
+| suite | measures |
+|---|---|
+| critic | precision / recall of rejections on 14 good + 28 injected failures (invented experience, the “hard part” line, invented-reason “since”, number swaps, unquoted company claims, wrong link, banned phrases), by type |
+| writer | 10 leads × N runs: first-attempt and final pass rate, judge score stdev across runs, word counts |
+| resume | 5 JDs × N runs: grounding pass rate, approval, 1-page rate, fill (bottom vs 755.2pt), identical selection across runs, contradictions on a page |
+| sourcing | precision@10 and AUC of the score against your labels (skipped with a note without the file) |
+| replies | accuracy of reply / auto_reply / bounce / interview / rejection |
+
+<!-- EVAL-HEADLINE -->
+Latest headline numbers: run `coldstart eval all --runs 3`.
+<!-- /EVAL-HEADLINE -->
 
 ## Follow-ups (component 4)
 

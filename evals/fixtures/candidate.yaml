@@ -1,0 +1,22 @@
+# SYNTHETIC candidate profile for evals: an invented person, invented school, invented projects and
+# employers. Evals never read the real [about] facts or fixed lines; only the rules (style, word
+# limits, llm settings) come from your config.
+about:
+  facts:
+    - "MS in Data Science at Westbrook University, graduating Dec 2026."
+    - "Turbine: an LLM inference server with paged KV cache and speculative decoding, 3x throughput over a naive baseline."
+    - "Lexicon: a LoRA fine-tune of a 7B model for contract clause classification, 91% macro F1."
+    - "Built a retrieval evaluation harness at Northwind Labs covering 12 ranking metrics."
+    - "Shipped a FastAPI document parsing service at Brightline Health handling 40 requests per second."
+first_email:
+  opener: "I'm finishing my MS in Data Science at Westbrook University."
+  code_line_default: "Code's here if useful: github.com/example-candidate/turbine"
+  code_line_nlp: "Code's here if useful: github.com/example-candidate/lexicon"
+  code_line_general: "Portfolio's here if useful: example-candidate.dev"
+  ask: "Would you be open to a quick 15-minute chat? I'm available to start Jan 10, full-time or part-time."
+  ask_vc: "Would you be open to a quick 15-minute chat about whether any of your portfolio companies are hiring ML engineers? I'm available to start Jan 10."
+  ask_nontech_recruiter: "Do you place ML or data roles? If not, could you point me to the recruiter who does?"
+  closing: "Resume attached.\n\nThanks,\nSam"
+  link_projects:
+    nlp: [Lexicon]
+    default: [Turbine]

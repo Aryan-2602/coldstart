@@ -1274,10 +1274,90 @@ def build_parser():
     wl.add_argument("--token", help="the board token (probed when not given)")
     wl.set_defaults(fn=cmd_watchlist)
 
+    ds = sub.add_parser("dashboard", help="local dashboard: funnel, reply rates, quality, your move (component 9)")
+    ds.add_argument("--port", type=int, default=8765)
+    ds.set_defaults(fn=cmd_dashboard)
+    ev = sub.add_parser("eval", help="evals on synthetic fixtures -> evals/results/<date>.md (component 9)")
+    ev.add_argument("suite", nargs="?", default="all",
+                    choices=["critic", "writer", "resume", "sourcing", "replies", "all"])
+    ev.add_argument("--runs", type=int, default=3, help="runs per lead / job description (default 3)")
+    ev.add_argument("--offline", action="store_true", help="FakeLLMs and the synthetic bank: no network")
+    ev.set_defaults(fn=cmd_eval)
     sc = sub.add_parser("schedule", help="install/uninstall the launchd agent for weekday `coldstart run`s")
     sc.add_argument("action", choices=["install", "uninstall"])
     sc.set_defaults(fn=cmd_schedule)
     return p
+
+
+def cmd_dashboard(a, conn):
+    """Component 9: the dashboard on http://127.0.0.1:<port> (read-only on the DB)."""
+    try:
+        from .dashboard.app import serve
+    except ImportError:
+        print('error: pip install -e ".[dashboard]"', file=sys.stderr)
+        return 2
+    cfg = _cfg_or_exit()
+    base = Path(cfg["sender"]["resume_path"]).name if cfg and cfg["sender"].get("resume_path") else None
+    print(f"Coldstart dashboard: http://127.0.0.1:{a.port}  (DB {a.db}, read-only; Ctrl-C stops it)")
+    try:
+        serve(a.db, port=a.port, base_resume_name=base)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def _eval_env(cfg, conn, names):
+    """The real-mode pieces each suite needs (the configured LLM, your bank, your template read-only)."""
+    from .evals.runner import Env
+    from .writer import llm
+    from .writer.llm import RetryingLLM, fallback_from_config
+    env = Env(real_cfg=cfg)
+    env.llm_factory = lambda: llm.from_config(cfg)
+    env.judge_factory = lambda: llm.from_config(cfg)
+    rc = cfg["resume"]
+    env.tailor_llm_factory = lambda: llm.from_config(cfg, temperature=rc["llm_temperature"], seed=rc["llm_seed"])
+    if "sourcing" in names:
+        env.sourcing_llm = RetryingLLM(llm.from_config(cfg, temperature=0.0, seed=rc.get("llm_seed")), retries=4,
+                                       jitter=True, fallback=fallback_from_config(cfg, temperature=0.0))
+    if "replies" in names:
+        from .gmail.watcher import gemini_classifier
+        env.classifier = gemini_classifier(out=lambda *_: None)
+    if {"resume", "sourcing"} & set(names):
+        from .resume import bank as B, merge as MG, skills as SK, versions as V
+        try:
+            env.full_bank = B.load_checked(rc["bank_path"])
+            env.bank = B.eligible(env.full_bank, MG.load_conflicts(rc["conflicts_path"]))
+            evidence, _ = SK.load_evidence(rc["skills_evidence_path"], env.bank, B.sha256_file(rc["bank_path"]))
+            env.cands = SK.candidates(env.bank, evidence)
+        except B.BankError as e:
+            print(f"note: resume/sourcing evals need your reviewed bank: {e}", file=sys.stderr)
+        original = Path(cfg["sender"]["resume_path"])
+        if "resume" in names and rc["renderer"] == "gdocs" and rc["template_doc_id"] and original.exists():
+            base_pdf = V.base_check_path(conn, rc["template_doc_id"], B.sha256_file(original))
+            if base_pdf is not None and base_pdf.exists():
+                from datetime import date as _date
+                from .evals.resume_eval import real_fit
+                env.fit = real_fit(_gdocs_client(cfg), cfg, base_pdf, original, _date.today())
+            else:
+                print("note: no passing `resume render-base` export: the resume eval skips page fill", file=sys.stderr)
+    return env
+
+
+def cmd_eval(a, conn):
+    """Component 9: evals on synthetic fixtures -> evals/results/<date>.md + .json."""
+    from .evals import runner
+    names = list(runner.SUITES) if a.suite == "all" else [a.suite]
+    env = None
+    if not a.offline:
+        if (cfg := _cfg_or_exit()) is None:
+            return 2
+        if _llm_or_exit(cfg) is None:
+            print("(or run with --offline: FakeLLMs, no network)", file=sys.stderr)
+            return 2
+        env = _eval_env(cfg, conn, names)
+    _, md, js = runner.run(names, runs=a.runs, offline=a.offline, env=env, out=print)
+    print(f"\nwrote {md} and {js}")
+    return 0
 
 
 def load_env(path=".env"):
