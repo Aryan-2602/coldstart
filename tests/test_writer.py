@@ -488,7 +488,7 @@ def test_cli_compose_stops_whole_run_on_first_config_error(tmp_path, monkeypatch
     add_verified(c, company="Beta", addr="b@beta.dev")
     c.close()
     fake = FakeLLM(MODEL_404)
-    monkeypatch.setattr(llm_mod, "from_config", lambda cfg: fake)
+    monkeypatch.setattr(llm_mod, "from_config", lambda cfg, **kw: fake)
     assert cli.main(["compose", "--all-verified"]) == 2
     err = capsys.readouterr().err.strip().splitlines()
     assert len(err) == 1 and err[0].startswith("error: Gemini model 'gemini-nope' not found (404)")
@@ -708,7 +708,7 @@ def test_compose_redo_supersedes_old_approved_drafts(tmp_path, monkeypatch, caps
               (lead["id"],))
     c.commit()
     c.close()
-    monkeypatch.setattr(llm_mod, "from_config", lambda cfg: FakeLLM(RuntimeError("content")))
+    monkeypatch.setattr(llm_mod, "from_config", lambda cfg, **kw: FakeLLM(RuntimeError("content")))
     assert cli.main(["compose", "--all-verified"]) == 0
     assert "nothing to write" in capsys.readouterr().out          # without --redo, approved leads are skipped
     cli.main(["compose", "--all-verified", "--redo"])
@@ -767,7 +767,7 @@ def test_cli_compose_continues_past_a_transient_error(tmp_path, monkeypatch, cap
         if "COMPANY: Acme" in user:
             raise overloaded()
         raise ValueError("bad json")
-    monkeypatch.setattr(llm_mod, "from_config", lambda cfg: FakeLLM(flaky))
+    monkeypatch.setattr(llm_mod, "from_config", lambda cfg, **kw: FakeLLM(flaky))
     monkeypatch.setattr("time.sleep", lambda s: None)
     assert cli.main(["compose", "--all-verified"]) == 0
     out = capsys.readouterr().out

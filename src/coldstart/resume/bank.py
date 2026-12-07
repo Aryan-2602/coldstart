@@ -430,7 +430,9 @@ def _bold_ratio(text):
 
 
 def bold_terms(bank):
-    """Tool / tech / method names the standard resume sets in bold (its bold convention), longest first."""
+    """Names house bold may set in bold, longest first: tool / tech / method names the standard resume
+    sets in bold, plus the tech / platform names it uses anywhere (skills.tech_names: Docker, NVIDIA,
+    CUDA, AWS, GCP, FastAPI, PostgreSQL, React, ...)."""
     from .skills import _T, same_skill
     from .tailor import TECH_TERMS, _named
     from .textmatch import alnum
@@ -449,6 +451,8 @@ def bold_terms(bank):
             known = (alnum(t) in _T or t.lower() in TECH_TERMS or any(same_skill(t, sname) for sname in skills))
             if named or known:
                 out.add(t)
+    from .skills import tech_names
+    out.update(tech_names(bank))          # the curated tech / platform names the standard resume uses
     return sorted(out, key=len, reverse=True)
 
 

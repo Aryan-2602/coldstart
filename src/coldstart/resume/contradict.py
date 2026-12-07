@@ -5,6 +5,8 @@ Compared on three kinds of claims, after dropping digits that belong to names an
   - metric values: a percentage / multiplier / duration attached to the same measured thing
     ("classification accuracy by 20%" vs "classification accuracy (F1) by 18%")
   - team composition: "team of 8 engineers" vs "team of 8 interns", or "3 interns" vs "5 interns"
+  - the same number counting a different thing: "6 microservices" vs "6 classification models"
+    (nouns of one kind agree: documents = reports, features = attributes, ...)
   - stack claims: different tools for the same slot (vector DB: Pinecone vs Chroma; cloud: AWS vs Azure)
 Metric and stack claims are compared only when the two bullets are about the same work (they share
 the measured thing / enough content words); a project is one piece of work, so its stack is always
@@ -86,6 +88,58 @@ def metrics(text):
     return out
 
 
+# counted nouns that name the same kind of thing ("500+ documents" = "500+ reports")
+SAME_KIND = [{"documents", "reports", "filings", "papers", "files", "pdfs"}, {"models", "classifiers", "estimators"},
+             {"sources", "sites", "websites", "feeds"}, {"runs", "tests", "trials", "episodes", "simulations"},
+             {"features", "attributes", "variables", "signals"}, {"campaigns", "pilots", "deployments", "clients"},
+             {"pages", "textbooks"}, {"teams", "participants"}]
+
+
+def _kind(noun):
+    n = noun.lower()
+    for i, group in enumerate(SAME_KIND):
+        if n in group or n.rstrip("s") + "s" in group:
+            return f"group{i}"
+    return n.rstrip("s")
+
+
+def counted(text):
+    """[(value, head noun)]: what each bare count counts, the first plural noun within 5 words
+    ("6 classification machine learning models" -> models; "6 microservices" -> microservices)."""
+    toks = [t.strip(".,;:()") for t in _tokens(text)]
+    out = []
+    for i, t in enumerate(toks):
+        m = UNIT_RE.match(t) if t and not _is_name(t) else None
+        if not m or m.group(2):
+            continue
+        for w in toks[i + 1:i + 6]:
+            if not re.fullmatch(r"[A-Za-z][A-Za-z'’-]*", w):
+                break                                  # "sub-2s", "GPT-4": not a counted noun
+            wl = _word(w)
+            if wl in ("%", "x") or not wl:
+                break
+            if len(wl) > 3 and wl.endswith("s") and not wl.endswith("ss") and wl not in STOP and wl not in TEAM:
+                out.append((m.group(1).replace(",", ""), wl))
+                break
+            if wl in TEAM:
+                break                                  # teams are compared by the team rule
+    return out
+
+
+def counted_noun_contradictions(a, b):
+    """The same number counting a different thing: "6 microservices" vs "6 models"."""
+    out = []
+    for va, na in counted(a):
+        for vb, nb in counted(b):
+            if va == vb and _kind(na) != _kind(nb):
+                if any(v == va and _kind(n) == _kind(nb) for v, n in counted(a)):
+                    continue
+                if any(v == vb and _kind(n) == _kind(na) for v, n in counted(b)):
+                    continue
+                out.append(f"count: {va} {na} vs {vb} {nb}")
+    return out
+
+
 def stack(text):
     """slot -> set of tools named (cloud collapses to the provider)."""
     t = " " + re.sub(r"[^a-z0-9.+-]+", " ", B.plain(text).lower()) + " "
@@ -129,6 +183,7 @@ def contradictions(a, b, *, same_project=False):
                 continue
             what = " ".join(sorted(ka & kb))
             out.append(f"metric ({what}): {va}{'%' if kind == 'percent' else ''} vs {vb}{'%' if kind == 'percent' else ''}")
+    out += counted_noun_contradictions(a, b)
     teams_a = [(v, sorted(k & TEAM)[0]) for kind, v, k in ma if kind == "count" and k & TEAM]
     teams_b = [(v, sorted(k & TEAM)[0]) for kind, v, k in mb if kind == "count" and k & TEAM]
     for va, na in teams_a:
@@ -159,13 +214,14 @@ def same_achievement(a, b):
     return overlap(a, b) >= SAME_ACHIEVEMENT
 
 
-def exclusive_pairs(bullets):
-    """{bullet id: {ids it must not share the page with}} (pairwise, not transitive: a bullet that
-    states two results excludes each version of either, but those versions don't exclude each other)."""
+def exclusive_pairs(bullets, project=False):
+    """{bullet id: {ids it must not share the page with}}: two versions of one achievement, or two
+    items whose claims contradict (pairwise, not transitive: a bullet that states two results excludes
+    each version of either, but those versions don't exclude each other)."""
     out = {b["id"]: set() for b in bullets}
     for i, a in enumerate(bullets):
         for b in bullets[i + 1:]:
-            if same_achievement(a["text"], b["text"]):
+            if same_achievement(a["text"], b["text"]) or contradictions(a["text"], b["text"], same_project=project):
                 out[a["id"]].add(b["id"])
                 out[b["id"]].add(a["id"])
     return out

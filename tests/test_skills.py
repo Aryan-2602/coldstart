@@ -88,7 +88,7 @@ def test_skills_evidence_yaml_lists_each_skill_with_its_bullet_ids(rcfg, tmp_pat
     B.save(make_bank(), rcfg["resume"]["bank_path"])
     rcfg["resume"]["skills_evidence_path"] = str(tmp_path / "skills_evidence.yaml")
     monkeypatch.setattr(cli, "_load_cfg", lambda: rcfg)
-    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda cfg: FakeLLM(EVIDENCE_OUT))
+    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda cfg, **kw: FakeLLM(EVIDENCE_OUT))
     assert cli.main(["--db", str(tmp_path / "t.db"), "resume", "check"]) == 0
     out = capsys.readouterr().out
     data = B._yaml().safe_load((tmp_path / "skills_evidence.yaml").read_text())

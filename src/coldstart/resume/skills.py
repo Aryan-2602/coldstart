@@ -476,11 +476,13 @@ def diff(bank, section, evidence=()):
 TYPES = ("language", "framework", "ml_method", "data_infra", "tool")
 # name (alnum) -> (type, built for LLMs?, certain?)
 _T = {}
+_NAMES = {}                                       # alnum -> display name
 
 
 def _reg(type_, names, llm=False, certain=True):
     for n in names:
         _T[alnum(n)] = (type_, llm, certain)
+        _NAMES.setdefault(alnum(n), n)
 
 
 _reg("language", ["Python", "Java", "C++", "C", "C#", "TypeScript", "JavaScript", "JavaScript/TypeScript", "Rust",
@@ -592,3 +594,38 @@ def assign_types(bank):
             s["_comments"] = {"type": "type guessed: check it"}
         out.append((s["name"], t, certain))
     return out
+
+
+VENDORS = ["NVIDIA", "HuggingFace", "Hugging Face", "Google Cloud Platform", "Amazon Web Services", "OpenAI",
+           "Anthropic", "Tesla T4", "Vertex AI", "SageMaker"]
+
+
+def tech_names(bank):
+    """Tech / platform names the STANDARD resume uses anywhere (bullets or its skills lines): the
+    curated list house bold may apply to bullets from un-bolded resumes. Methods (ml_method) excluded."""
+    from . import bank as B
+    from .tailor import TECH_TERMS
+    std_text = " ".join(B.plain(b["text"]) for _, b in B.bullet_index(bank).values() if B.from_standard(bank, b))
+    std_skills = [s for s in bank.get("skills") or [] if B.from_standard(bank, s)]
+    names = set()
+    for s in std_skills:
+        if (s.get("type") or guess_type(s["name"])[0]) != "ml_method":
+            names.add(s["name"])
+            std = _NAMES.get(alnum(s["name"]))
+            if std:
+                names.add(std)                             # VLLM -> vLLM, Node,js -> Node.js
+    vocab = [n for k, n in _NAMES.items() if _T[k][0] != "ml_method"] + VENDORS
+    vocab += [s["name"] for s in bank.get("skills") or [] if (s.get("type") or "") != "ml_method"]
+    for n in vocab:
+        if verbatim(std_text, n):
+            names.add(n)
+    for t in TECH_TERMS:                                   # lower-case vocabulary, as the standard resume spells it
+        m = re.search(r"(?<![A-Za-z0-9])" + re.escape(t) + r"(?![A-Za-z0-9+#])", std_text, re.I)
+        if m and any(c.isupper() for c in m.group(0)):
+            names.add(m.group(0))
+    return sorted((n for n in names if len(n) > 1 and not is_generic(n)), key=len, reverse=True)
+
+
+def is_generic(name):
+    """Names that are also ordinary words or too vague to bold on their own."""
+    return name.lower() in {"data pipelines", "rest api’s", "rest apis", "nosql databases", "cursor", "git", "c"}

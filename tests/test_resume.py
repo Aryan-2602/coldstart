@@ -228,7 +228,7 @@ def test_tailor_refuses_while_unreviewed(rcfg, conn, tmp_path, monkeypatch, caps
     lead = add_verified(conn)
     monkeypatch.setattr(cli, "_load_cfg", lambda: rcfg)
     llm = FakeLLM(good_output())
-    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda cfg: llm)
+    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda cfg, **kw: llm)
     rc = cli.main(["--db", str(tmp_path / "t.db"), "resume", "tailor", str(lead["id"])])
     assert rc == 1 and "then set reviewed: true" in capsys.readouterr().err and llm.calls == []
 
@@ -413,7 +413,7 @@ def test_cli_tailor_renders_stores_and_show_explains(rcfg, conn, typst, tmp_path
     monkeypatch.setattr(cli, "_load_cfg", lambda: rcfg)
     llm = FakeLLM(good_output())
     llm.responses = [good_output(), JUDGE_OK]
-    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda cfg: llm)
+    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda cfg, **kw: llm)
     rc = cli.main(["--db", str(tmp_path / "t.db"), "resume", "tailor", str(lead["id"]), "--jd", str(tmp_path / "jd.txt")])
     out = capsys.readouterr().out
     assert rc == 0, out

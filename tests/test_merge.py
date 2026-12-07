@@ -216,7 +216,7 @@ def test_cli_merge_and_review(rcfg, tmp_path, monkeypatch, capsys):
     rcfg["resume"]["conflicts_path"] = str(tmp_path / "conflicts.yaml")
     pdf = pdf_of(tmp_path, raw(), "MLE Resume.pdf")
     monkeypatch.setattr(cli, "_load_cfg", lambda: rcfg)
-    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda cfg: FakeLLM(raw()))
+    monkeypatch.setattr("coldstart.writer.llm.from_config", lambda cfg, **kw: FakeLLM(raw()))
     assert cli.main(["--db", str(tmp_path / "t.db"), "resume", "merge", str(pdf)]) == 0
     out = capsys.readouterr().out
     assert "added roles: 1" in out and "contradicts standard resume" in out and "junk skill strings dropped" in out
@@ -275,3 +275,43 @@ def test_bullets_from_other_resumes_drop_the_final_period_and_the_critic_asserts
     assert "trailing_period" not in [x.rule for x in v]
     assert T.rewrite_violations(new["id"], new["text"], NEW_AGIE, set()) == []      # not a rephrase
     assert T.rewrite_violations(new["id"], B.house_style(bank, new, new["text"]), styled, set()) == []
+
+
+# ---- same number, different thing --------------------------------------------------------------------
+
+SIX_MODELS = "Built end-to-end evaluation pipeline integrating 6 classification machine learning models with MLflow tracking"
+SIX_SERVICES = "Built modular infrastructure integrating 6 microservices with MLflow, structured logging, and API gateways"
+
+
+def test_same_number_counting_a_different_thing_contradicts():
+    assert C.contradictions(SIX_MODELS, SIX_SERVICES) == ["count: 6 models vs 6 microservices"]
+    assert C.contradictions(SIX_MODELS, "Compared 6 predictive models on toxicity data") == []       # same kind
+    assert C.contradictions("Indexed 500+ documents", "Parsed 500+ SMR and nuclear energy reports") == []
+    assert C.contradictions("Evaluated 15+ features", "Scored 15+ attributes") == []
+    assert C.contradictions("10,000+ pages of textbooks", "10,000+ page ingestion with sub-2s latency") == []
+
+
+def test_policy_pass_excludes_an_approved_item_that_contradicts_the_standard_resume(tmp_path):
+    bk = main_bank()
+    conv = next(e for e in bk["experience"] if e["id"] == "convexia")
+    conv["bullets"].append({"id": "convexia-b1x", "text": SIX_MODELS, "tags": [], "numbers": B.numbers(SIX_MODELS)})
+    conv["bullets"].append({"id": "convexia-b8", "text": SIX_SERVICES, "tags": [], "numbers": B.numbers(SIX_SERVICES),
+                            "source": "SDE Resume.pdf", "reviewed": True})
+    path = tmp_path / "bank.yaml"
+    B.save(bk, path)
+    lines = path.read_text().split("\n")
+    i = next(k for k, l in enumerate(lines) if l.strip() == "- id: convexia-b8")
+    j = next(k for k in range(i, len(lines)) if lines[k].strip().startswith("reviewed:"))
+    lines[j] += "   # approved by Aryan (numbers confirmed)"
+    path.write_text("\n".join(lines))
+    m = MG.merge_pdfs(B.load(path), [], [], FakeLLM(), main_source=MAIN, out=lambda *_: None,
+                      comments=B.comments_of(path))
+    assert m.report["policy_excluded"] == [("convexia-b8", "convexia-b1x", "count: 6 models vs 6 microservices", True)]
+    B.save(m.bank, path)
+    b8 = by_text(B.load(path), SIX_SERVICES)
+    assert b8["reviewed"] is False
+    assert B.comments_of(path)[(("bullets", "convexia-b8"), "reviewed")].startswith(
+        "excluded: contradicts standard resume (convexia-b1x: count: 6 models vs 6 microservices")
+    again = MG.merge_pdfs(B.load(path), [], [], FakeLLM(), main_source=MAIN, out=lambda *_: None,
+                          comments=B.comments_of(path))
+    assert again.report["policy_excluded"] == []                         # already excluded: nothing changes

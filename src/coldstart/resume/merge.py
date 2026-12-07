@@ -110,7 +110,7 @@ class Merger:
         self.comments = {o[1]: c for (o, k), c in (comments or {}).items() if k == "reviewed" and o}
         self.report = {"same": 0, "added_bullets": [], "added_roles": [], "added_projects": [],
                        "added_achievements": [], "added_skills": [], "conflicts": [], "titles_seen": [],
-                       "excluded": [], "conflicts_dropped": [], "junk_skills": [], "unchanged": []}
+                       "excluded": [], "conflicts_dropped": [], "junk_skills": [], "unchanged": [], "policy_excluded": []}
         self._stamp(main_source)
         self._drop_junk_skills()
 
@@ -205,6 +205,27 @@ class Merger:
                 self.report["conflicts"].append(cid)
                 continue
             self.report["added_bullets"].append(new["id"])
+
+    def policy_pass(self):
+        """Standing policy, applied to every item already in the bank too: an item from another resume
+        that contradicts a standard-resume item in its pool is excluded (reviewed: false, "# excluded:
+        contradicts standard resume (...)"), even if it was approved; the standard version wins."""
+        pools = [(s["bullets"], key == "projects") for key in ("experience", "projects")
+                 for s in self.bank.get(key) or []]
+        pools.append((self.bank.get("achievements") or [], False))
+        for pool, project in pools:
+            std = [b for b in pool if self._is_main(b)]
+            for b in pool:
+                if self._is_main(b) or self._excluded(b):
+                    continue
+                for s_ in std:
+                    why = C.contradictions(s_["text"], b["text"], same_project=project)
+                    if why:
+                        was = b.get("reviewed")
+                        b["reviewed"] = False
+                        b["_comments"] = {"reviewed": f"excluded: contradicts standard resume ({s_['id']}: {why[0]})"}
+                        self.report["policy_excluded"].append((b["id"], s_["id"], why[0], was))
+                        break
 
     def clean_conflicts(self):
         """Drop unresolved conflicts whose every item Aryan has already excluded (nothing left to choose)."""
@@ -328,5 +349,6 @@ def merge_pdfs(bank, conflicts, pdfs, llm, *, main_source, out=print, comments=N
             out(f"    dropped: {p}")
         m.add(other, name)
         merged[name] = sha
+    m.policy_pass()
     m.clean_conflicts()
     return m

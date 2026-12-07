@@ -178,7 +178,7 @@ def fill_skill_lines(scheme, cands, measure, job_text, page_text, label_cfg=None
 
         def rank(c):        # a combined label ("Languages & Databases") lists its first type first
             return skill_rank(c, job_text, page_text, deploy) + (3.0 if c.type == primary else 0.0)
-        pool.sort(key=lambda c: -rank(c))
+        pool.sort(key=lambda c: (-rank(c), c.name))          # stable tie-break
         added = []
         for c in pool:
             frac = measure.skill_line_fraction(label, names)
@@ -343,6 +343,9 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
             plan, blocks = make_plan(rng)
             if plan is None:
                 raise GDocsError(f"no selection fills {rng[0]}-{rng[1]} lines")
+            clash = O.page_contradictions(plan, full_bank)
+            if clash:
+                raise GDocsError(f"the plan puts contradicting items on one page: {clash}")
             selection = selection_from(plan, sel, scheme)
             bad = B.punctuation_violations(full_bank, selection)
             if bad:

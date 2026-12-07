@@ -101,7 +101,7 @@ def keyword_bonus(units, keywords):
     for k in keywords or []:
         hits = [u for u in units if has_term(B.plain(u.text), k)]
         if hits:
-            best = max(hits, key=lambda u: u.score)
+            best = min(hits, key=lambda u: (-u.score, u.bank_id))     # ties: lowest bank id
             bonus[best.bank_id] = bonus.get(best.bank_id, 0.0) + KEYWORD
     return bonus
 
@@ -114,7 +114,7 @@ def value_units(blocks, keywords, recency_rank):
             u.value = (u.score * u.lines + (RECENCY * recency_rank.get(b.id, 0.0))
                        + (QUANT if B.numbers(u.text) else 0.0) + kb.get(u.bank_id, 0.0)
                        - (WIDOW_PENALTY if u.widow else 0.0))
-        b.units.sort(key=lambda u: -u.value)
+        b.units.sort(key=lambda u: (-u.value, u.bank_id))      # stable tie-break: bank id
 
 
 def _block_options(b, max_lines):
@@ -131,9 +131,28 @@ def _block_options(b, max_lines):
             total = sum(u.lines for u in combo) + b.header_lines
             if total > max_lines:
                 continue
-            val = sum(u.value for u in combo) + b.bonus
-            if total not in out or out[total][0] < val:
+            val = round(sum(u.value for u in combo) + b.bonus, 9)
+            ids = sorted(u.bank_id for u in combo)
+            if total not in out:
                 out[total] = (val, list(combo))
+                continue
+            best_val, best = out[total]
+            if val > best_val or (val == best_val and ids < sorted(u.bank_id for u in best)):
+                out[total] = (val, list(combo))
+    return out
+
+
+def page_contradictions(plan, bank):
+    """Pairs of units on the planned page that contradict each other (must be empty before a render)."""
+    from .contradict import contradictions
+    out = []
+    projects = {p["id"] for p in bank.get("projects") or []}
+    for sid, units in plan.chosen.items():
+        for i, a in enumerate(units):
+            for b in units[i + 1:]:
+                why = contradictions(a.text, b.text, same_project=sid in projects)
+                if why:
+                    out.append((a.bank_id, b.bank_id, why[0]))
     return out
 
 
@@ -152,16 +171,20 @@ def solve(blocks, *, skill_lines, line_range, min_projects=0, max_projects=99):
                 nn = np_ + (1 if b.kind == "project" and ol else 0)
                 if nl > budget or nn > max_projects:
                     continue
-                val = v + ov
+                val = round(v + ov, 9)
                 key = (nl, nn)
-                if key not in nxt or nxt[key][0] < val:
+                if key not in nxt or nxt[key][0] < val:     # ties keep the first: blocks come in a fixed order
                     nxt[key] = (val, {**ch, b.id: us} if ol else ch)
         states = nxt
     good = [(v, l, ch) for (l, n), (v, ch) in states.items()
             if lo <= l + skill_lines <= hi and n >= min_projects]
     if not good:
         return None
-    v, l, ch = max(good, key=lambda x: (x[0], x[1]))
+    def ids(ch):
+        return tuple(sorted(u.bank_id for us in ch.values() for u in us))
+    best_v = max(x[0] for x in good)
+    top = [x for x in good if x[0] == best_v]
+    v, l, ch = min(top, key=lambda x: (-x[1], ids(x[2])))      # ties: more lines, then lowest bank ids
     roles = [b.id for b in blocks if b.kind == "role" and b.id in ch]
     projects = [b.id for b in blocks if b.kind == "project" and b.id in ch]
     ach = ch.get("achievements", [])
@@ -195,8 +218,10 @@ def build_blocks(bank, scores, *, texts, measure, max_bullets, in_template):
 
     from .contradict import exclusive_pairs
     excl = {}
-    for sec in (bank.get("experience") or []) + (bank.get("projects") or []):
+    for sec in bank.get("experience") or []:
         excl.update(exclusive_pairs(sec["bullets"]))
+    for sec in bank.get("projects") or []:
+        excl.update(exclusive_pairs(sec["bullets"], project=True))
     excl.update(exclusive_pairs(bank.get("achievements") or []))
 
     def unit(sec, b, kind):
@@ -238,7 +263,7 @@ def plan(bank, scores, *, texts, measure, keywords, max_bullets, max_projects, s
     n_proj = len(bank["projects"])
     # projects in page order by value (best first)
     projs = sorted([b for b in blocks if b.kind == "project"],
-                   key=lambda b: -(b.bonus + max((u.value for u in b.units), default=0)))
+                   key=lambda b: (-(b.bonus + max((u.value for u in b.units), default=0)), b.id))
     ordered = [b for b in blocks if b.kind == "role"] + projs + [b for b in blocks if b.kind == "achievements"]
     return solve(ordered, skill_lines=skill_lines, line_range=line_range,
                  min_projects=min(2, n_proj), max_projects=max_projects), ordered

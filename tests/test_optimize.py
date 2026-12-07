@@ -494,3 +494,66 @@ def test_a_short_languages_line_becomes_languages_and_databases():
     assert "AWS" not in names and names.index("Rust") < names.index("PostgreSQL")    # languages first
     assert not ("NoSQL" in names and "NoSQL databases" in names)
     assert "Languages & Databases" in SK.allowed_labels({"skills": []})
+
+
+# ---- contradictions never share a page; determinism; curated house bold -------------------------------
+
+def test_two_approved_items_with_contradicting_claims_never_share_the_page():
+    bk = bank2()
+    acme = bk["experience"][0]
+    acme["bullets"] += [b("a5", "Integrated 6 classification models into one evaluation pipeline"),
+                        b("a6", "Split the platform into 6 microservices behind an API gateway")]
+    scores = {**llm_sel()["scores"], "a5": 1.0, "a6": 1.0}
+    plan, _ = O.plan(B.eligible(bk), scores, texts={}, measure=FakeMeasure(), keywords=[], max_bullets=4,
+                     max_projects=3, skill_lines=2, line_range=(0, 40), in_template=lambda e: e["id"] != "dawn")
+    ids = [u.bank_id for u in plan.bullets["acme"]]
+    assert ("a5" in ids) != ("a6" in ids)
+    assert O.page_contradictions(plan, bk) == []
+
+
+def test_same_lead_and_bank_give_the_same_selection(cfg, tmp_path):
+    import json as _json
+    sel_a = render(cfg, tmp_path, bank2(), llm_sel())[0].selection
+    sel_b = render(cfg, tmp_path, bank2(), llm_sel())[0].selection
+    assert _json.dumps(sel_a, sort_keys=True) == _json.dumps(sel_b, sort_keys=True)
+    # equal values break ties by bank id, whatever order the bank lists them in
+    tie = {k: 0.5 for k in llm_sel()["scores"]}
+    flipped = bank2()
+    flipped["experience"][0]["bullets"].reverse()
+    one = render(cfg, tmp_path, bank2(), llm_sel(scores=tie))[0].selection
+    two = render(cfg, tmp_path, flipped, llm_sel(scores=tie))[0].selection
+    assert one["bullets"] == two["bullets"]
+
+
+def test_tailoring_asks_the_model_for_temperature_0_and_a_seed(monkeypatch):
+    pytest.importorskip("google.genai")
+    from coldstart.writer import llm as LLM
+    seen = {}
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            seen["temperature"], seen["seed"] = config.temperature, config.seed
+            return type("R", (), {"text": "{}"})()
+
+    class FakeClient:
+        models = FakeModels()
+    monkeypatch.setenv("GEMINI_MODEL", "m")
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr("google.genai.Client", lambda api_key: FakeClient())
+    c = config.merge({})
+    model = LLM.from_config(c, temperature=c["resume"]["llm_temperature"], seed=c["resume"]["llm_seed"])
+    model.complete_json("s", "u", {"type": "object"})
+    assert seen == {"temperature": 0.0, "seed": 7}
+
+
+def test_house_bold_uses_the_standard_resumes_tech_names():
+    from coldstart.resume import bank as BB
+    bk = bank2()
+    bk["skills"].append({"name": "Docker", "category": "Generative AI", "level": "proficient"})
+    bk["experience"][0]["bullets"][0]["text"] = "Trained models on NVIDIA CUDA clusters"     # plain, not bold
+    other = {"id": "x", "source": "SDE Resume.pdf",
+             "text": "Containerized services with Docker and Kubernetes on NVIDIA GPUs"}
+    out = BB.house_style(bk, other, other["text"])
+    assert out == "Containerized services with **Docker** and Kubernetes on **NVIDIA** GPUs"   # Kubernetes: not
+    std = bk["experience"][0]["bullets"][0]                                                   # on the standard resume
+    assert BB.house_style(bk, std, std["text"]) == std["text"]

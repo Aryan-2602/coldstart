@@ -90,12 +90,13 @@ class LLM(Protocol):
 class GeminiLLM:
     """google-genai SDK with schema-constrained JSON output."""
 
-    def __init__(self, model, api_key, temperature=0.4, model_env="GEMINI_MODEL", key_env="GEMINI_API_KEY"):
+    def __init__(self, model, api_key, temperature=0.4, model_env="GEMINI_MODEL", key_env="GEMINI_API_KEY",
+                 seed=None):
         try:
             from google import genai
         except ImportError:
             raise LLMError('google-genai is not installed: pip install -e ".[llm]"')
-        self.model, self.temperature = model, temperature
+        self.model, self.temperature, self.seed = model, temperature, seed
         self.model_env, self.key_env = model_env, key_env
         self._client = genai.Client(api_key=api_key)
 
@@ -106,6 +107,7 @@ class GeminiLLM:
                 model=self.model, contents=user,
                 config=types.GenerateContentConfig(
                     system_instruction=system, temperature=self.temperature,
+                    **({"seed": self.seed} if getattr(self, "seed", None) is not None else {}),
                     response_mime_type="application/json", response_json_schema=schema))
         except Exception as e:
             fatal = classify_api_error(e, model=self.model, model_env=self.model_env, key_env=self.key_env)
@@ -118,7 +120,9 @@ class GeminiLLM:
             raise LLMError(f"model returned non-JSON output: {str(resp.text)[:200]!r}") from e
 
 
-def from_config(cfg):
+def from_config(cfg, *, temperature=None, seed=None):
+    """The configured model. temperature / seed override llm.temperature (tailoring uses 0 and a seed
+    so the same lead + bank gives the same resume)."""
     c = cfg["llm"]
     if c["provider"] != "gemini":
         raise LLMError(f"unsupported llm.provider {c['provider']!r}")
@@ -126,7 +130,8 @@ def from_config(cfg):
     missing = [n for n, v in ((c["model_env"], model), (c["key_env"], key)) if not v]
     if missing:
         raise LLMError(f"set {' and '.join(missing)} to use the writer")
-    return GeminiLLM(model, key, c["temperature"], model_env=c["model_env"], key_env=c["key_env"])
+    return GeminiLLM(model, key, c["temperature"] if temperature is None else temperature,
+                     model_env=c["model_env"], key_env=c["key_env"], seed=seed)
 
 
 class FakeLLM:

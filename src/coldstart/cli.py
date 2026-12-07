@@ -423,10 +423,10 @@ def cmd_schedule(a, conn):
 
 # ---- resume (component 6) -------------------------------------------------
 
-def _llm_or_exit(cfg):
+def _llm_or_exit(cfg, **kw):
     from .writer import llm
     try:
-        return llm.from_config(cfg)
+        return llm.from_config(cfg, **kw)
     except llm.LLMError as e:
         print(f"error: {e}", file=sys.stderr)
         return None
@@ -613,6 +613,9 @@ def _resume_merge(a, conn, cfg, rc):
         print(f"  {k.replace('_', ' ')}: {len(r[k])}" + (f"  ({', '.join(map(str, r[k]))})" if r[k] else ""))
     for bid, other, why in r["excluded"]:
         print(f"  excluded {bid}: contradicts standard resume ({other}: {why})")
+    for bid, other, why, was in r["policy_excluded"]:
+        print(f"  excluded {bid}: contradicts standard resume ({other}: {why})"
+              + ("  [it was approved: the standard resume wins]" if was is True else ""))
     if r["conflicts_dropped"]:
         print(f"  conflicts dropped (you had already excluded every item): {', '.join(r['conflicts_dropped'])}")
     if r["junk_skills"]:
@@ -736,7 +739,7 @@ def _resume_tailor(a, conn, cfg, rc):
             print("error: `coldstart resume render-base` has not passed for this template and "
                   f"{original}; it must pass before any tailoring", file=sys.stderr)
             return 2
-    if (model := _llm_or_exit(cfg)) is None:
+    if (model := _llm_or_exit(cfg, temperature=rc["llm_temperature"], seed=rc["llm_seed"])) is None:
         return 2
     bank_sha = B.sha256_file(rc["bank_path"])
     print(f"== lead #{lead['id']} {lead['company']}  (job text: {'--jd ' + a.jd if a.jd else 'company_context'})")
