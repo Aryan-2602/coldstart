@@ -234,6 +234,9 @@ def build_plan_ops(layout, bank, sel):
         label, names = want[i]
         new = ", ".join(names)
         reqs = []
+        colon = p.body.index(":")
+        if p.body[colon + 1:k] != " ":
+            k, new = colon + 1, " " + new                # always "Label: items" (one space after the colon)
         if p.body[k:] != new:
             s = p.at(k)
             reqs += (_replace(s, p.content_end, new) if p.content_end > s

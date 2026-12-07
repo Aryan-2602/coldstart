@@ -14,6 +14,7 @@ Compared with pdfplumber, tolerance TOL = 0.5pt:
     pairs is the same). Subset prefixes
     ("ABCDEF+TimesNewRomanPSMT") are ignored: Google picks new ones on every export.
   - median line pitch (distance between consecutive text baselines)
+  - text colours: any colour the original's text doesn't use (a link Docs turned blue) fails
 Any difference fails the version: it is stored as rejected and never attached.
 """
 import statistics
@@ -35,6 +36,7 @@ class Profile:
     pitch: float = 0.0
     line_starts: set = field(default_factory=set)      # x0 of each text line
     all_fonts: set = field(default_factory=set)        # {(font, size)} of every character, whitespace included
+    colors: set = field(default_factory=set)           # text fill colours of visible characters
 
     @property
     def font_names(self):
@@ -43,6 +45,19 @@ class Profile:
 
 def _font(name):
     return name.split("+", 1)[1] if "+" in name[:8] else name
+
+
+def _color(c):
+    if c is None:
+        return (0.0,)                                  # pdfplumber: unset = black
+    if isinstance(c, (int, float)):
+        c = (c,)
+    c = tuple(round(float(x), 2) for x in c)
+    if len(c) == 3 and c[0] == c[1] == c[2]:
+        return (c[0],)                                 # RGB grey == gray
+    if len(c) == 4 and c[:3] == (0.0, 0.0, 0.0):
+        return (round(1 - c[3], 2),)                   # CMYK black
+    return c
 
 
 def profile(pdf):
@@ -76,6 +91,7 @@ def profile(pdf):
                        right=max(i[2] for i in ink), bottom=max(i[3] for i in ink),
                        fonts={(_font(c["fontname"]), round(float(c["size"]), 2)) for c in chars},
                        all_fonts={(_font(c["fontname"]), round(float(c["size"]), 2)) for c in every},
+                       colors={_color(c.get("non_stroking_color")) for c in chars},
                        pitch=statistics.median(gaps) if gaps else 0.0,
                        line_starts={round(x, 1) for x in starts.values()})
 
@@ -102,6 +118,8 @@ def compare(original, rendered, *, strict=False):
         out.append(f"bottom edge: {r.bottom:.2f} is below the original's {o.bottom:.2f}")
     eq("median line pitch", o.pitch, r.pitch)
 
+    for col in sorted(r.colors - o.colors) if o.colors else []:
+        out.append(f"text colour {col} is not used in the original")
     allowed = {(f, s) for f, s in (o.all_fonts or o.fonts) if f in o.font_names}
 
     def known(f, s):

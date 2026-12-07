@@ -386,3 +386,111 @@ def test_deployment_jobs_get_an_infra_line_with_standard_spellings_and_no_part_d
     genai = {e["name"]: e for e in out["Generative AI"]}
     assert "vLLM" in genai and genai["vLLM"]["renamed_from"] == "VLLM" and "VLLM" not in genai
     assert "JavaScript/TypeScript" not in [e["name"] for e in out["Languages"]]          # TypeScript is listed
+
+
+def test_tailored_skill_lines_always_read_label_colon_space_items(cfg):
+    spec = copy.deepcopy(FIXTURE)
+    i = next(k for k, (runs, *_) in enumerate(spec) if runs[0][0] == "Machine Learning:")
+    spec[i] = ([("Machine Learning:", spec[i][0][0][1]), ("PyTorch, vLLM", spec[i][0][1][1])], False)   # no space
+    doc = FakeDoc(spec)
+    bk = bank2()
+    layout = G.map_layout(doc.to_json(), bk, "main.pdf")
+    sel = {"title_choice": {}, "roles": ["acme", "beta"], "bullets": {
+        "acme": [{"bank_id": "a1", "text": bk["experience"][0]["bullets"][0]["text"]},
+                 {"bank_id": "a2", "text": bk["experience"][0]["bullets"][1]["text"]}],
+        "beta": [{"bank_id": "b1", "text": bk["experience"][1]["bullets"][0]["text"]}],
+        "inferno": [{"bank_id": "i1", "text": bk["projects"][0]["bullets"][0]["text"]},
+                    {"bank_id": "i2", "text": bk["projects"][0]["bullets"][1]["text"]}],
+        "clausewise": [{"bank_id": "c1", "text": bk["projects"][1]["bullets"][0]["text"]}]},
+        "projects": ["inferno", "clausewise"], "achievements": None,
+        "skills": {"Languages": ["Python", "Go"], "Machine Learning": ["PyTorch", "vLLM", "JAX"]}}
+    for r in S.build_plan_requests(layout, bk, sel):
+        doc.apply(r)
+    assert "Machine Learning: PyTorch, vLLM, JAX" in doc.lines() and "Languages: Python, Go" in doc.lines()
+    label = doc.para_chars("Machine Learning: PyTorch, vLLM, JAX")
+    assert all(c["style"].get("bold") for c in label[:len("Machine Learning:")])
+    assert not any(c["style"].get("bold") for c in label[len("Machine Learning:"):])
+
+
+def test_links_take_the_template_link_style():
+    blue = {"color": {"rgbColor": {"red": 0.07, "green": 0.33, "blue": 0.8}}}
+    g = FakeGoogle()
+    tpl = g.docs[TEMPLATE]
+    for ch in tpl.chars:
+        if ch["style"].get("link"):
+            ch["style"]["underline"] = True                       # the original: black + underlined
+    style = G.template_link_style(tpl.to_json())
+    assert style == {"underline": True}
+    doc = copy.deepcopy(tpl)
+    for ch in doc.chars:
+        if ch["style"].get("link"):
+            ch["style"]["foregroundColor"] = blue                 # what Docs does to a newly set link
+            ch["style"].pop("underline")
+    reqs = G.link_style_requests(doc.to_json(), style)
+    assert reqs and all(r["updateTextStyle"]["fields"] == "foregroundColor,underline" for r in reqs)
+    for r in reqs:
+        doc.apply(r)
+    linked = [ch for ch in doc.chars if ch["style"].get("link")]
+    assert all(ch["style"].get("underline") is True and "foregroundColor" not in ch["style"] for ch in linked)
+    assert G.link_style_requests(doc.to_json(), style) == []
+
+
+def test_fidelity_fails_on_a_text_colour_the_original_does_not_use():
+    from coldstart.resume import fidelity as F
+    tnr = {("TimesNewRomanPSMT", 10.0)}
+    o = F.Profile(612, 792, 1, 36, 30, 576, 760, tnr, 11.5, {36.0}, tnr, {(0.0,)})
+    r = F.Profile(612, 792, 1, 36, 30, 576, 760, tnr, 11.5, {36.0}, tnr, {(0.0,), (0.07, 0.33, 0.8)})
+    assert F.compare(o, r) == ["text colour (0.07, 0.33, 0.8) is not used in the original"]
+    assert F._color((0, 0, 0)) == F._color(None) == F._color(0) == (0.0,)
+
+
+def test_little_bold_bullets_get_the_standard_bold_convention():
+    from coldstart.resume import bank as BB
+    bk = bank2()
+    bk["experience"][0]["bullets"][0]["text"] = "Deployed on **AWS** with **MLflow** tracking"   # standard: bolds these
+    other = {"id": "x", "source": "SDE Resume.pdf",
+             "text": "Containerized services with Docker on AWS, tracked in MLflow, achieving 4× faster training "
+                     "and 25% lower cost across 500+ runs in 1.3s ([GitHub](https://gh/x))."}
+    out = BB.house_style(bk, other, other["text"])
+    assert out == ("Containerized services with Docker on **AWS**, tracked in **MLflow**, achieving **4x** faster "
+                   "training and **25%** lower cost across **500+** runs in **1.3s** ([GitHub](https://gh/x))")
+    bolded = BB.markup_bold(out)
+    assert "Docker" not in bolded                                   # not bold in the standard resume: never bolded
+    rich = {"id": "y", "source": "SDE Resume.pdf", "text": "Built **retrieval pipelines** handling 40 requests"}
+    assert BB.house_style(bk, rich, rich["text"]) == rich["text"]   # >= 5% bold already: left alone
+    std = bk["experience"][0]["bullets"][1]
+    assert BB.house_style(bk, std, "Kept 4× as written.") == "Kept 4× as written."   # standard bullets untouched
+
+
+def test_a_short_languages_line_becomes_languages_and_databases():
+    from coldstart.resume import skills as SK
+    scheme = {"Languages": [{"name": "Python", "source": "bank"}],
+              "Cloud & Infra": [{"name": "AWS", "source": "bank"}, {"name": "PostgreSQL", "source": "bank"},
+                                {"name": "Redis", "source": "bank"}]}
+    few_langs = [c for c in fill_cands() if c.type != "language" or c.name == "Python"]
+    # with all of fill_cands' languages the line can be filled alone: nothing changes
+    assert F.languages_and_databases(scheme, FakeMeasure(), fill_cands())[1] is None
+    out, info = F.languages_and_databases(scheme, FakeMeasure(), few_langs)
+    assert list(out) == ["Languages & Databases", "Cloud & Infra"]
+    assert [e["name"] for e in out["Languages & Databases"]] == ["Python", "PostgreSQL", "Redis"]
+    assert [e["name"] for e in out["Cloud & Infra"]] == ["AWS"] and info["moved"] == ["PostgreSQL", "Redis"]
+    assert SK.label_accepts("Languages & Databases", "data_infra", False, name="PostgreSQL")
+    assert not SK.label_accepts("Languages & Databases", "data_infra", False, name="AWS")
+    assert SK.label_accepts("Languages & Databases", "language", False)
+    # a Languages line that's already >= 60% full stays as it is
+    full = {"Languages": [{"name": n} for n in ("Python", "Go", "Java", "SQL", "C++")], "Cloud & Infra": scheme["Cloud & Infra"]}
+    assert F.languages_and_databases(full, FakeMeasure(), fill_cands())[1] is None
+    from coldstart.resume.skills import Candidate
+    more = few_langs + [Candidate("Rust", "", "bank", type="language"), Candidate("NoSQL", "", "bank", type="data_infra"),
+                        Candidate("NoSQL databases", "", "bank", type="data_infra")]
+    class Wide(FakeMeasure):
+        def skill_line_fits(self, label, names):
+            return len(label + ": " + ", ".join(names)) <= 80
+
+        def skill_line_fraction(self, label, names):
+            return len(label + ": " + ", ".join(names)) / 80
+    filled, rep = F.fill_skill_lines(out, more, Wide(), "deploy", "")
+    names = [e["name"] for e in filled["Languages & Databases"]]
+    assert "AWS" not in names and names.index("Rust") < names.index("PostgreSQL")    # languages first
+    assert not ("NoSQL" in names and "NoSQL databases" in names)
+    assert "Languages & Databases" in SK.allowed_labels({"skills": []})

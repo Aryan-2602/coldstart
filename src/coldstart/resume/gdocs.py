@@ -519,9 +519,41 @@ def stray_whitespace_requests(doc, combos):
     return reqs
 
 
-def clean_stray_fonts(g, doc_id, fonts, combos=None):
+def template_link_style(doc):
+    """{foregroundColor?, underline?} of the template's link runs (the most common one). The original's
+    links are black (inherited) and underlined; Docs makes a newly set link blue unless told otherwise."""
+    from collections import Counter
+    import json as _json
+    seen = Counter(_json.dumps({k: r.style.get(k) for k in ("foregroundColor", "underline") if k in r.style},
+                               sort_keys=True)
+                   for p in paragraphs(doc) for r in p.runs if r.style.get("link"))
+    if not seen:
+        return None
+    return _json.loads(seen.most_common(1)[0][0])
+
+
+def link_style_requests(doc, link_style):
+    """Every link run takes the template's link colour and underline (fields cleared where the
+    template inherits them)."""
+    if link_style is None:
+        return []
+    want = {k: link_style.get(k) for k in ("foregroundColor", "underline")}
+    reqs = []
+    for p in paragraphs(doc):
+        for r in p.runs:
+            if not r.style.get("link"):
+                continue
+            have = {k: r.style.get(k) for k in ("foregroundColor", "underline")}
+            if have != want:
+                reqs.append({"updateTextStyle": {"range": _range(r.start, r.end),
+                                                 "textStyle": {k: v for k, v in want.items() if v is not None},
+                                                 "fields": "foregroundColor,underline"}})
+    return reqs
+
+
+def clean_stray_fonts(g, doc_id, fonts, combos=None, link_style=None):
     doc = g.get(doc_id)
-    reqs = stray_font_requests(doc, fonts)
+    reqs = stray_font_requests(doc, fonts) + link_style_requests(doc, link_style)
     if combos:
         reqs += stray_whitespace_requests(doc, combos)
     if reqs:

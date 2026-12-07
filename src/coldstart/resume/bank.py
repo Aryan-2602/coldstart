@@ -420,12 +420,82 @@ def standard_final_period(bank):
     return with_p * 2 > len(main)
 
 
-def house_style(bank, item, text):
-    """`text` with its final punctuation in the standard resume's convention (for bullets taken from
-    other resumes; the standard resume's own bullets are left exactly as Aryan wrote them)."""
-    if from_standard(bank, item) or standard_final_period(bank):
+BOLD_MIN = 0.05
+NUMBER_BOLD_RE = re.compile(r"(?<![A-Za-z0-9.\-/_])\d[\d,]*(?:\.\d+)?(?:%|x|\+|ms\b|s\b)?\+?(?![A-Za-z0-9])")
+
+
+def _bold_ratio(text):
+    p, bold, _ = parse_markup(text)
+    return sum(e - s for s, e in bold) / max(1, len(p.strip()))
+
+
+def bold_terms(bank):
+    """Tool / tech / method names the standard resume sets in bold (its bold convention), longest first."""
+    from .skills import _T, same_skill
+    from .tailor import TECH_TERMS, _named
+    from .textmatch import alnum
+    skills = [s["name"] for s in bank.get("skills") or []]
+    out = set()
+    for _, b in bullet_index(bank).values():
+        if not from_standard(bank, b):
+            continue
+        for t in (x.strip(" ,;:()[]") for span in markup_bold(b["text"]) for x in span.split(",")):
+            if not t or not re.search(r"[A-Za-z]", t) or "(" in t or ")" in t:
+                continue
+            if " " not in t and re.fullmatch(r"[A-Z][a-z-]+(?:ed|ing)", t):
+                continue                                   # a sentence-initial verb ("Fine-tuned"), not a name
+            words = t.split()
+            named = all(_named(w, first=False) for w in words)
+            known = (alnum(t) in _T or t.lower() in TECH_TERMS or any(same_skill(t, sname) for sname in skills))
+            if named or known:
+                out.add(t)
+    return sorted(out, key=len, reverse=True)
+
+
+def apply_house_bold(bank, text, terms=None):
+    """Bold numbers with their unit and the standard resume's bold tech names; nothing else. Keeps
+    existing bold and links; never bolds inside a link."""
+    from .markup import _emit
+    p, bold, links = parse_markup(text)
+    p = p.replace("×", "x")
+    flags = [[False, None] for _ in p]
+    for s, e in bold:
+        for i in range(s, e):
+            flags[i][0] = True
+    in_link = [False] * len(p)
+    for s, e, url in links:
+        for i in range(s, e):
+            flags[i][1] = url
+            in_link[i] = True
+
+    def mark(s, e):
+        if any(in_link[s:e]):
+            return
+        for i in range(s, e):
+            flags[i][0] = True
+    for m in NUMBER_BOLD_RE.finditer(p):
+        mark(m.start(), m.end())
+    for t in (terms if terms is not None else bold_terms(bank)):
+        for m in re.finditer(r"(?<![A-Za-z0-9])" + re.escape(t) + r"(?![A-Za-z0-9])", p):
+            mark(m.start(), m.end())
+    return _emit(p, [tuple(f) for f in flags])
+
+
+def house_style(bank, item, text, terms=None):
+    """`text` in the standard resume's conventions, for bullets taken from other resumes (the standard
+    resume's own bullets are left exactly as Aryan wrote them):
+      - final punctuation: no final period when the standard resume's bullets have none
+      - bold: a bullet with little bold (< 5% of its characters) gets the standard convention: numbers
+        with their unit (4x, 25%, 500+, 1.3s) and tech names the standard resume bolds; "×" -> "x"."""
+    if from_standard(bank, item):
         return text
-    return FINAL_PERIOD_RE.sub("", text.rstrip())
+    if not standard_final_period(bank):
+        text = FINAL_PERIOD_RE.sub("", text.rstrip())
+    if _bold_ratio(text) < BOLD_MIN:
+        text = apply_house_bold(bank, text, terms)
+    elif "×" in text:
+        text = text.replace("×", "x")
+    return text
 
 
 def punctuation_violations(bank, sel):

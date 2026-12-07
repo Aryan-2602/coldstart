@@ -168,21 +168,31 @@ def new_terms(original, rewrite, vocab):
 
 
 def _same_but_period(a, b):
-    return B.FINAL_PERIOD_RE.sub("", a.rstrip()) == B.FINAL_PERIOD_RE.sub("", b.rstrip())
+    """Same words: only final punctuation, bold or "×"/"x" differ (house style, not a rephrase)."""
+    def k(t):
+        return B.FINAL_PERIOD_RE.sub("", B.plain(t).replace("×", "x").rstrip())
+    return k(a) == k(b)
 
 
 def house_style(bank, sel):
     """Bullets from other resumes take the standard resume's final punctuation (in place)."""
     idx = {bid: b for bid, (_, b) in B.bullet_index(bank).items()}
+    terms = B.bold_terms(bank)
     for items in sel["bullets"].values():
         for it in items:
             if it["bank_id"] in idx:
-                it["text"] = B.house_style(bank, idx[it["bank_id"]], it["text"])
+                it["text"] = B.house_style(bank, idx[it["bank_id"]], it["text"], terms)
     return sel
 
 
+def _same_markup_but_period(a, b):
+    def k(t):
+        return B.FINAL_PERIOD_RE.sub("", t.replace("×", "x").rstrip())
+    return k(a) == k(b)
+
+
 def rewrite_violations(bank_id, original, rewrite, vocab):
-    if rewrite.strip() == original.strip() or _same_but_period(original, rewrite):
+    if rewrite.strip() == original.strip() or _same_markup_but_period(original, rewrite):
         return []
     out = []
     bold = [norm(x) for x in B.markup_bold(original)]
@@ -310,7 +320,7 @@ def selection_checks(cfg, bank, sel, source_text, cands=None):
             if owner != sid:
                 out.append(Violation("bullet_wrong_section", f"{bid} belongs to {owner}, not {sid}"))
                 continue
-            out += rewrite_violations(bid, b["text"], it["text"], vocab)
+            out += rewrite_violations(bid, B.house_style(bank, b, b["text"]), it["text"], vocab)
     for eid in exps:
         if not sel["bullets"].get(eid):
             out.append(Violation("role_without_bullets", f"{eid}: choose 1 to {max_b} bullets"))

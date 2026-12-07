@@ -23,7 +23,7 @@ from . import layout as L
 from . import optimize as O
 from . import skills as SK
 from .gdocs import (GDocsError, Guarded, ats_missing, clean_stray_fonts, doc_name, map_layout, template_combos,
-                    template_fonts)
+                    template_fonts, template_link_style)
 from .structure import build_plan_requests
 
 MAX_ITER = 5
@@ -119,6 +119,43 @@ def add_infra_line(scheme, labels, cands, job_text, label_cfg=None, max_lines=SK
     return {**scheme, label: []}, label
 
 
+LANG_DB_BELOW = 0.60
+
+
+def languages_and_databases(scheme, measure, cands, label_cfg=None):
+    """When the Languages line alone fills < 60% of its width, it becomes "Languages & Databases" and the
+    databases (SQL, PostgreSQL, NoSQL, ...) move onto it from the other lines. Returns (scheme, moved)."""
+    lang = next((l for l in scheme if SK.label_types(l, label_cfg) == {"language": False}), None)
+    if lang is None:
+        return scheme, None
+    # "alone": the Languages line as full as Aryan's languages can make it
+    langs = [c for c in cands if c.type == "language"]
+    alone, _ = fill_skill_lines({lang: scheme[lang]}, langs, measure, "", "", label_cfg, target=1.0)
+    if measure.skill_line_fraction(lang, [e["name"] for e in alone.get(lang, scheme[lang])]) >= LANG_DB_BELOW:
+        return scheme, None
+    label = SK.LANG_DB_LABEL
+    types = {SK._canon(c.name): c for c in cands}
+    moved, out = [], {}
+    for l, es in scheme.items():
+        if l == lang:
+            continue
+        keep = []
+        for e in es:
+            c = types.get(SK._canon(e.get("renamed_from") or e["name"]))
+            if c is not None and c.type == "data_infra" and SK.is_database(c.name):
+                moved.append(e)
+            else:
+                keep.append(e)
+        out[l] = keep
+    merged = {}
+    for l in scheme:
+        if l == lang:
+            merged[label] = list(scheme[lang]) + moved
+        elif out[l]:
+            merged[l] = out[l]
+    return merged, {"from": lang, "label": label, "moved": [e["name"] for e in moved]}
+
+
 def fill_skill_lines(scheme, cands, measure, job_text, page_text, label_cfg=None, target=SKILL_FILL):
     """Top up every line to >= target of its width with the next most relevant candidates of a type
     its label holds (dropping a skill never frees vertical space; skills are only dropped to stop a
@@ -134,17 +171,24 @@ def fill_skill_lines(scheme, cands, measure, job_text, page_text, label_cfg=None
     for label, entries in scheme.items():
         entries = list(entries)
         names = [e["name"] for e in entries]
-        pool = [c for c in cands if SK._canon(c.name) not in used and SK.label_accepts(label, c.type, c.llm, label_cfg)
+        pool = [c for c in cands if SK._canon(c.name) not in used
+                and SK.label_accepts(label, c.type, c.llm, label_cfg, name=c.name)
                 and not any(SK._canon(p) in used for p in _parts(c.name))]
-        pool.sort(key=lambda c: -skill_rank(c, job_text, page_text, deploy))
+        primary = next(iter(SK.label_types(label, label_cfg) or {}), None)
+
+        def rank(c):        # a combined label ("Languages & Databases") lists its first type first
+            return skill_rank(c, job_text, page_text, deploy) + (3.0 if c.type == primary else 0.0)
+        pool.sort(key=lambda c: -rank(c))
         added = []
         for c in pool:
             frac = measure.skill_line_fraction(label, names)
-            strong = skill_rank(c, job_text, page_text, deploy) >= 2.0
+            strong = rank(c) >= 2.0
             if frac >= target and not strong:
                 continue
             if any(SK._canon(p) in used for p in _parts(c.name)):
                 continue                                   # "JavaScript/TypeScript" next to "TypeScript"
+            if any(SK.alnum(c.name).startswith(u) and len(u) >= 3 for u in used):
+                continue                                   # "NoSQL databases" next to "NoSQL"
             shown = standard_name(c.name)
             if not measure.skill_line_fits(label, names + [shown]):
                 continue
@@ -160,7 +204,11 @@ def fill_skill_lines(scheme, cands, measure, job_text, page_text, label_cfg=None
             used.update(SK._canon(p) for p in _parts(c.name))
         if not entries:
             continue                                       # nothing of this type to show: no empty line
-        out[label] = SK.order_by_job(entries, job_text)
+        ordered = SK.order_by_job(entries, job_text)
+        if len(SK.label_types(label, label_cfg) or {}) > 1:      # combined label: its first type first
+            kind = {SK._canon(c.name): c.type for c in cands}
+            ordered.sort(key=lambda e: kind.get(SK._canon(e.get("renamed_from") or e["name"])) != primary)
+        out[label] = ordered
         frac = measure.skill_line_fraction(label, [e["name"] for e in out[label]])
         report[label] = {"fill": round(frac, 3), "added": added, "short": frac < target}
     return out, report
@@ -225,6 +273,7 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
     template = g.get(g.template_id)                    # read-only
     fonts = template_fonts(template)
     combos = template_combos(template)
+    link_style = template_link_style(template)
     geometry = geometry or L.calibrate(template, base_pdf)
     tpl_layout = map_layout(template, full_bank, main_source)
     if tpl_layout.problems:
@@ -246,6 +295,7 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
     all_cands = cands if cands is not None else SK.candidates(bank)
     scheme, infra_label = add_infra_line(scheme, labels, all_cands, job_text, rc.get("skill_label_types"),
                                          max_lines=len(tpl_layout.skills))
+    scheme, lang_db = languages_and_databases(scheme, measure, all_cands, rc.get("skill_label_types"))
     scheme, skill_fill = fill_skill_lines(scheme, all_cands, measure,
                                           job_text, page_text, rc.get("skill_label_types"))
 
@@ -253,8 +303,9 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
     for items in sel["bullets"].values():
         for it in items:
             texts[it["bank_id"]] = it["text"]
-    for bid, (_, b) in B.bullet_index(bank).items():       # other resumes' bullets: house punctuation
-        texts[bid] = B.house_style(bank, b, texts.get(bid, b["text"]))
+    terms = B.bold_terms(full_bank)
+    for bid, (_, b) in B.bullet_index(bank).items():       # other resumes' bullets: house punctuation + bold
+        texts[bid] = B.house_style(full_bank, b, texts.get(bid, b["text"]), terms)
     scores = dict(sel.get("scores") or {})
     for items in sel["bullets"].values():           # anything the LLM picked but didn't score
         for k, it in enumerate(items):
@@ -304,7 +355,7 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
             reqs = build_plan_requests(layout, full_bank, selection)
             if reqs:
                 g.batch_update(doc_id, reqs)
-            cleaned = clean_stray_fonts(g, doc_id, fonts, combos)
+            cleaned = clean_stray_fonts(g, doc_id, fonts, combos, link_style)
             pdf = g.export_pdf(doc_id)
             n_pages, bottom = export_check(pdf)
             iterations.append({"lines": plan.lines, "range": list(rng), "pages": n_pages,
@@ -348,7 +399,8 @@ def render_optimized(client, rc, full_bank, bank, sel, *, company, day, out_path
                      "capacity_bottom": round(geometry.capacity, 1),
                      "fill": round((bottom - geometry.top) / (geometry.bottom - geometry.top), 3)},
         "scheme": {"chosen": {k: [e["name"] if isinstance(e, dict) else e for e in v] for k, v in scheme.items()},
-                   "considered": considered, "fill": skill_fill, "infra_line_added": infra_label},
+                   "considered": considered, "fill": skill_fill, "infra_line_added": infra_label,
+                   "languages_and_databases": lang_db},
         "units": diff_units(tpl_layout, plan, blocks, full_bank),
         "widows": widows, "widow_rewrites": widow_log, "iterations": iterations, "template_only": template_only,
         "measure": {"bullet_width": round(widths.bullet, 1), "achievement_width": round(widths.achievement, 1)},

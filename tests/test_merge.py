@@ -258,7 +258,8 @@ def test_bullets_from_other_resumes_drop_the_final_period_and_the_critic_asserts
     bank = m.bank
     new = by_text(bank, NEW_AGIE + ".")
     assert B.standard_final_period(bank) is False
-    assert B.house_style(bank, new, new["text"]) == NEW_AGIE
+    styled = NEW_AGIE.replace(" 3 ", " **3** ")                          # house bold: a number
+    assert B.house_style(bank, new, new["text"]) == styled
     assert B.house_style(bank, new, "Cut costs by **28%.**") == "Cut costs by **28%**"
     assert B.house_style(bank, new, "Scaled on AWS Fargate..") == "Scaled on AWS Fargate"
     main = next(b for _, b in B.bullet_index(bank).values() if b["id"] == "agie-b1")
@@ -269,7 +270,8 @@ def test_bullets_from_other_resumes_drop_the_final_period_and_the_critic_asserts
     v, _ = T.selection_checks(rcfg, B.eligible(bank), T.normalize(out), "Python")
     assert "trailing_period" in [x.rule for x in v]
     fixed = T.house_style(B.eligible(bank), T.normalize(out))
-    assert fixed["bullets"]["agie"][0]["text"] == NEW_AGIE
+    assert fixed["bullets"]["agie"][0]["text"] == styled
     v, _ = T.selection_checks(rcfg, B.eligible(bank), fixed, "Python")
     assert "trailing_period" not in [x.rule for x in v]
     assert T.rewrite_violations(new["id"], new["text"], NEW_AGIE, set()) == []      # not a rephrase
+    assert T.rewrite_violations(new["id"], B.house_style(bank, new, new["text"]), styled, set()) == []

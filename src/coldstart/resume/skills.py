@@ -78,6 +78,7 @@ def same_skill(a, b):
 
 
 MAX_LINES = 3
+LANG_DB_LABEL = "Languages & Databases"           # used when Languages alone fills < 60% of its line
 DEPLOY_RE = re.compile(r"deploy|production|infrastructure|\bcloud\b|\bscal|platform|mlops|operationali[sz]|"
                        r"\bops\b|reliab|kubernetes|serving", re.I)
 
@@ -120,6 +121,7 @@ def allowed_labels(bank, extra=()):
     uses (bank.skill_categories, from `resume merge`), and labels he pre-approves in config."""
     out = categories(bank) + [c["label"] for c in bank.get("skill_categories") or [] if c.get("label")]
     out += [x for x in extra or [] if x]
+    out.append(LANG_DB_LABEL)
     return list(dict.fromkeys(out))
 
 
@@ -393,8 +395,9 @@ def resolve(bank, cands, items, *, job_text="", missing=(), vocab=(), labels=Non
         if base.name in used:
             out.append(Violation("duplicate_skill", f"{base.name!r} is listed twice"))
             continue
-        if base.type and not label_accepts(cat, base.type, base.llm, label_cfg):
-            want = ", ".join(f"{t}{' (for LLMs)' if o else ''}" for t, o in label_types(cat, label_cfg).items())
+        if base.type and not label_accepts(cat, base.type, base.llm, label_cfg, name=base.name):
+            want = ", ".join(f"{t}{' (for LLMs)' if o is True else ' (databases)' if o == 'db' else ''}"
+                             for t, o in label_types(cat, label_cfg).items())
             out.append(Violation("skill_wrong_label", f"{name!r} is a {base.type.replace('_', '/')}"
                                  f"{' (LLM)' if base.llm else ''} skill; {cat!r} holds {want}"))
             continue
@@ -546,19 +549,33 @@ def label_types(label, configured=None):
             out.setdefault("framework", True)              # frameworks built for LLMs only
         if "framework" in p or "librar" in p:
             out["framework"] = False
-        if any(w in p for w in ("infra", "cloud", "database", "devops", "data", "mlops", "platform")):
+        infra_words = ("infra", "cloud", "devops", "mlops", "platform", "pipeline", "systems")
+        if any(w in p for w in infra_words) or p in ("data", "data/infra"):
             out["data_infra"] = False
+        elif "database" in p and "data_infra" not in out:
+            out["data_infra"] = "db"                       # databases only (not AWS / Docker)
         if "tool" in p or "system" in p:
             out["tool"] = False
             out.setdefault("data_infra", False)
     return out
 
 
-def label_accepts(label, type_, llm, configured=None):
+DB_RE = re.compile(r"sql|postgres|mysql|mongo|redis|database|sqlite|dynamo|cassandra|elasticsearch|neo4j", re.I)
+
+
+def is_database(name):
+    return bool(DB_RE.search(name or ""))
+
+
+def label_accepts(label, type_, llm, configured=None, name=None):
     ok = label_types(label, configured)
     if not ok:
         return True                                   # a label we can't read: don't block it
-    return type_ in ok and (not ok[type_] or llm)
+    if type_ not in ok:
+        return False
+    if ok[type_] == "db":
+        return name is None or is_database(name)
+    return not ok[type_] or llm
 
 
 def assign_types(bank):
