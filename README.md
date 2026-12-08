@@ -396,8 +396,8 @@ Latest (2026-12-07, real LLM, 3 runs; full report in `evals/results/2026-12-07.m
 
 | suite | headline |
 |---|---|
-| critic | recall 100% (28/28), precision 76% (28/37): the judge rejected 9 of 14 good middles (honesty / unsupported) |
-| writer | first-attempt pass 37% (11/30), final 63% (19/30); 5 of the 11 failures were API unavailability |
+| critic | recall 100% (28/28), precision 93% (28/30); rules + grounding alone catch 18/28, the judge the rest (all 4 wrong links) |
+| writer | first-attempt pass 80% (24/30), final 90% (27/30); honesty 5.0 in every run |
 | resume | grounding 60% (9/15), 1 page 100% (9/9), fill 100%, identical selection 5/5 JDs, 0 contradictions |
 | sourcing | skipped (no `sourcing_labels.csv` yet) |
 | replies | 100% (21/21) |

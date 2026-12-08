@@ -1,6 +1,7 @@
-# SYNTHETIC candidate profile for evals: an invented person, invented school, invented projects and
-# employers. Evals never read the real [about] facts or fixed lines; only the rules (style, word
-# limits, llm settings) come from your config.
+# SYNTHETIC candidate profile for evals: invented school, projects and employers. The first name is
+# the one the writer / judge prompts use ("Aryan"), so the sign-off doesn't read as a different person.
+# Evals never read the real [about] facts or fixed lines; only the rules (style, word limits, llm
+# settings) come from your config.
 about:
   facts:
     - "MS in Data Science at Westbrook University, graduating Dec 2026."
@@ -8,6 +9,7 @@ about:
     - "Lexicon: a LoRA fine-tune of a 7B model for contract clause classification, 91% macro F1."
     - "Built a retrieval evaluation harness at Northwind Labs covering 12 ranking metrics."
     - "Shipped a FastAPI document parsing service at Brightline Health handling 40 requests per second."
+    - "Available to start Jan 10, full-time or part-time."
 first_email:
   opener: "I'm finishing my MS in Data Science at Westbrook University."
   code_line_default: "Code's here if useful: github.com/example-candidate/turbine"
@@ -16,7 +18,7 @@ first_email:
   ask: "Would you be open to a quick 15-minute chat? I'm available to start Jan 10, full-time or part-time."
   ask_vc: "Would you be open to a quick 15-minute chat about whether any of your portfolio companies are hiring ML engineers? I'm available to start Jan 10."
   ask_nontech_recruiter: "Do you place ML or data roles? If not, could you point me to the recruiter who does?"
-  closing: "Resume attached.\n\nThanks,\nSam"
+  closing: "Resume attached.\n\nThanks,\nAryan"
   link_projects:
     nlp: [Lexicon]
     default: [Turbine]
