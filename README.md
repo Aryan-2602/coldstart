@@ -139,15 +139,22 @@ Resume attached. Thanks, Aryan                  <- code: closing
    facts numbered F1..Fn. It returns JSON: a subject, the middle, and **citations** for every claim:
    `{text, fact_id}` for each statement about Aryan, `{text, source_quote}` for each statement about the company.
    The middle has a fixed shape: one sentence about the company, then a separate sentence about Aryan. The
-   model never picks the link: code does, from the cited project (Clausewise or NLP context → NLP repo,
-   Inferno → inference repo, anything else or a VC → portfolio).
+   model never picks the link: code does, and a cited project always gets its own repo (Clausewise → NLP
+   repo, Inferno → inference repo); with no cited project, NLP/legal/document-AI context → NLP repo, else
+   portfolio; a VC or non-technical recruiter → portfolio. The writer and its judge run at temperature 0
+   with a fixed seed, and the prompt spells out the number rule with an example ("at most one number,
+   counting digits in names").
 3. **Critique.** Three layers, all violations collected:
    - *Rules* (`style/lint.py`): body 50–90 words, middle ≤ 40, no em dash or "!", no banned phrases, at most one
      number in the text the model wrote (the fixed lines' "15-minute" and "Jan 10" are exempt); a subject of
      at most 9 words that names the company or a role, never "AI engineering role".
    - *Grounding* (deterministic, no model): cited facts exist; each claim really appears in the middle; every
      number in the middle appears in a cited fact (cite "2x memory" from F2, and "3x" fails); every company quote
-     is verbatim in `company_context`; no uncited first-person or experiential line. A sentence like *"The hard
+     is verbatim in `company_context`; no uncited first-person or experiential line; **a sentence that names the
+     company or says you / your / they / their must carry a company quote** (*"Brambleby recently raised a
+     large round"* with no quote fails); **a first-person sentence (I / my / me) must restate a fact it
+     cites**: at least 60% of its content words (stopwords and generic verbs aside) must be in that fact
+     (*"I built Inferno and ran it for three hospitals"* citing the Inferno fact fails). A sentence like *"The hard
      part was always getting the agent to show its evidence."* sounds human and is exactly what gets rejected:
      it claims an experience that isn't in the facts. So is an **invented reason**: *"Since Distyl delivers
      production AI systems, I built Inferno"* joins two true facts with a false "since". Aryan didn't build
@@ -200,16 +207,21 @@ gap and never added.
    - each bullet id exists and belongs to that role or project; a rephrase keeps every number (23% stays
      23%), adds no number, adds no proper noun / tool / tech name the original lacks ("Kubernetes",
      even lower-case), and is at most 1.15× the original's length
-   - 1–3 bullets per role, every role present, 2–3 projects
-   - **skills** are rebuilt per job under the original category labels (Languages / Machine Learning /
-     Generative AI) and may be added, removed, reordered or renamed, from evidence only. A candidate is a
+   - 2–3 projects, at most `max_bullets_per_role` bullets per role or project
+   - **layout is code's, not the LLM's.** The LLM picks which bullets and which skills (and their order);
+     code gives every role it skipped its best-scored bullet, and builds the skills section: each skill
+     goes on a line whose label takes its type (Languages, Machine Learning, Generative AI, a cloud/infra
+     label, ...), at most 3 lines (the ones with the most job-matching skills win; skills of a dropped
+     line move to a kept line that takes them), a cloud/infra line for deployment-focused jobs, and each
+     line trimmed so it fits on one line. None of these are failures the LLM is asked to fix.
+   - **skills** may be added, removed, reordered or renamed, from evidence only. A candidate is a
      bank skill that isn't `familiar`, or a skill in `skills_evidence.yaml` (Pinecone named in the EduMate
      bullet can be added; Kubernetes only in the JD cannot, and is a gap; a `familiar` skill never appears,
      even if a bullet names it). A rename only fixes spelling, casing or the standard name of the same
      skill (VLLM → vLLM, "LLM Fine-Tuning" → "Fine-tuning (QLoRA, PEFT)" when QLoRA is evidenced): it must
      share a word with the original or be its acronym, any tool it adds must itself be a candidate, and the
-     judge must score it 5 ("Reinforcement Learning" → "Robotics" fails). Every category keeps ≥ 1 skill;
-     code puts the skills the job names first in each line
+     judge must score it 5 ("Reinforcement Learning" → "Robotics" fails). Code puts the skills the job
+     names first in each line
    - a separate judge call: meaning preserved 5/5 for every rephrased bullet and every skill rename,
      relevance to the job ≥ 3
    - gaps are computed by code (keywords that appear in the job text but nowhere in the bank) and reported
@@ -407,14 +419,18 @@ no copy, edit or export), and the sourcing eval reads `evals/fixtures/sourcing_l
 
 | suite | measures |
 |---|---|
-| critic | precision / recall of rejections on 14 good + 28 injected failures (invented experience, the “hard part” line, invented-reason “since”, number swaps, unquoted company claims, wrong link, banned phrases), by type |
+| critic | precision / recall of rejections on 14 good + 28 injected failures (invented experience, the “hard part” line, invented-reason “since”, number swaps, unquoted company claims, banned phrases), by type and by which layer caught them; plus an exhaustive check that no lead × fact assembly links a project other than the cited one |
 | writer | 10 leads × N runs: first-attempt and final pass rate, judge score stdev across runs, word counts |
 | resume | 5 JDs × N runs: grounding pass rate, approval, 1-page rate, fill (bottom vs 755.2pt), identical selection across runs, contradictions on a page |
 | sourcing | precision@10 and AUC of the score against your labels (skipped with a note without the file) |
 | replies | accuracy of reply / auto_reply / bounce / interview / rejection |
 
 <!-- EVAL-HEADLINE -->
-Latest (2026-12-07, real LLM, 3 runs; full report in `evals/results/2026-12-07.md`):
+Latest valid run (2026-12-07, real LLM, 3 runs; full report in `evals/results/2026-12-07.md`). **These
+numbers predate commit 636d737** (resume layout moved to code, deterministic honesty checks, writer at
+temperature 0, link from the cited fact): the re-run that measures those changes hit the Gemini free-tier
+quota and is pending. Offline, grounding alone now catches 6/6 invented experiences and 6/6 unquoted
+company claims with no good middle rejected.
 
 | suite | headline |
 |---|---|
