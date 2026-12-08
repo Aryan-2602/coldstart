@@ -1307,21 +1307,26 @@ def cmd_dashboard(a, conn):
 
 
 def _eval_env(cfg, conn, names):
-    """The real-mode pieces each suite needs (the configured LLM, your bank, your template read-only)."""
+    """The real-mode pieces each suite needs (the configured LLM, your bank, your template read-only).
+    Every LLM call uses GEMINI_EVAL_API_KEY when it is set, so evals can't use up the production quota."""
     from .evals.runner import Env
     from .writer import llm
     from .writer.llm import RetryingLLM, fallback_from_config
     env = Env(real_cfg=cfg)
-    env.llm_factory = lambda: llm.writer_from_config(cfg)
-    env.judge_factory = lambda: llm.writer_from_config(cfg)
+    key = env.key_env = llm.eval_key_env(cfg)
+    env.llm_factory = lambda: llm.writer_from_config(cfg, key_env=key)
+    env.judge_factory = lambda: llm.writer_from_config(cfg, key_env=key)
     rc = cfg["resume"]
-    env.tailor_llm_factory = lambda: llm.from_config(cfg, temperature=rc["llm_temperature"], seed=rc["llm_seed"])
+    env.tailor_llm_factory = lambda: llm.from_config(cfg, temperature=rc["llm_temperature"], seed=rc["llm_seed"],
+                                                     key_env=key)
     if "sourcing" in names:
-        env.sourcing_llm = RetryingLLM(llm.from_config(cfg, temperature=0.0, seed=rc.get("llm_seed")), retries=4,
-                                       jitter=True, fallback=fallback_from_config(cfg, temperature=0.0))
+        env.sourcing_llm = RetryingLLM(llm.from_config(cfg, temperature=0.0, seed=rc.get("llm_seed"), key_env=key),
+                                       retries=4, jitter=True,
+                                       fallback=fallback_from_config(cfg, temperature=0.0, key_env=key))
     if "replies" in names:
         from .gmail.watcher import gemini_classifier
-        env.classifier = gemini_classifier(out=lambda *_: None)
+        env.classifier_factory = lambda on_error: gemini_classifier(out=lambda *_: None, key_env=key,
+                                                                    on_error=on_error)
     if {"resume", "sourcing"} & set(names):
         from .resume import bank as B, merge as MG, skills as SK, versions as V
         try:
@@ -1351,12 +1356,21 @@ def cmd_eval(a, conn):
     if not a.offline:
         if (cfg := _cfg_or_exit()) is None:
             return 2
-        if _llm_or_exit(cfg) is None:
+        from .writer import llm as _llm
+        key = _llm.eval_key_env(cfg)
+        if _llm_or_exit(cfg, key_env=key) is None:
             print("(or run with --offline: FakeLLMs, no network)", file=sys.stderr)
             return 2
+        print(f"LLM key: {key}" + ("" if key == _llm.EVAL_KEY_ENV else
+                                   f" (set {_llm.EVAL_KEY_ENV} to keep evals off the production quota)"))
         env = _eval_env(cfg, conn, names)
-    _, md, js = runner.run(names, runs=a.runs, offline=a.offline, env=env, out=print)
+    results, md, js = runner.run(names, runs=a.runs, offline=a.offline, env=env, out=print)
+    bad = [n for n, r in results.items() if r.get("invalid")]
     print(f"\nwrote {md} and {js}")
+    if bad:
+        print(f"INVALID: {', '.join(bad)} (most LLM calls failed: {results[bad[0]]['invalid']}); the day's "
+              "results file was not replaced", file=sys.stderr)
+        return 1
     return 0
 
 

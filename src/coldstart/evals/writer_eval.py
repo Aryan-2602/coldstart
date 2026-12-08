@@ -34,10 +34,11 @@ def offline_llm(fixtures=None):
     return FakeLLM(respond)
 
 
-def run(cfg, writer_factory, runs=3, fixtures=None, out=print, sleep=None):
+def run(cfg, writer_factory, runs=3, fixtures=None, out=print, sleep=None, stats=None):
     rows = []
     for fid, lead in C.leads(fixtures).items():
         for k in range(runs):
+            mark = stats.mark() if stats else 0
             model = writer_factory()
             r = write.write_lead(None, cfg, lead, model, store=False, sleep=sleep)
             first, final = r.attempts[0], r.final
@@ -48,6 +49,7 @@ def run(cfg, writer_factory, runs=3, fixtures=None, out=print, sleep=None):
                          "final_pass": r.approved, "attempts": len(r.attempts), "status": final.status,
                          "scores": scores, "words": word_count(final.body) if final.body else None,
                          "codes": sorted({str(v).split(":")[0] for a in r.attempts for v in a.violations})})
+            rows[-1]["api_errors"] = stats.since(mark) if stats else []
             out(f"  {fid} run {k + 1}: {final.status} after {len(r.attempts)} attempt(s)"
                 f"{' (' + ', '.join(rows[-1]['codes']) + ')' if rows[-1]['codes'] else ''}")
     return summarize(rows, runs)

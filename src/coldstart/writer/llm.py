@@ -137,34 +137,45 @@ class GeminiLLM:
             raise LLMError(f"model returned non-JSON output: {str(resp.text)[:200]!r}") from e
 
 
-def from_config(cfg, *, temperature=None, seed=None):
+EVAL_KEY_ENV = "GEMINI_EVAL_API_KEY"
+
+
+def eval_key_env(cfg):
+    """`coldstart eval` uses GEMINI_EVAL_API_KEY when it is set, so evals can't use up the production
+    quota; otherwise the production key ([llm] key_env)."""
+    return EVAL_KEY_ENV if os.environ.get(EVAL_KEY_ENV) else cfg["llm"]["key_env"]
+
+
+def from_config(cfg, *, temperature=None, seed=None, key_env=None):
     """The configured model. temperature / seed override llm.temperature (tailoring uses 0 and a seed
-    so the same lead + bank gives the same resume)."""
+    so the same lead + bank gives the same resume); key_env overrides [llm] key_env (evals)."""
     c = cfg["llm"]
     if c["provider"] != "gemini":
         raise LLMError(f"unsupported llm.provider {c['provider']!r}")
-    model, key = os.environ.get(c["model_env"]), os.environ.get(c["key_env"])
-    missing = [n for n, v in ((c["model_env"], model), (c["key_env"], key)) if not v]
+    key_env = key_env or c["key_env"]
+    model, key = os.environ.get(c["model_env"]), os.environ.get(key_env)
+    missing = [n for n, v in ((c["model_env"], model), (key_env, key)) if not v]
     if missing:
         raise LLMError(f"set {' and '.join(missing)} to use the writer")
     return GeminiLLM(model, key, c["temperature"] if temperature is None else temperature,
-                     model_env=c["model_env"], key_env=c["key_env"], seed=seed)
+                     model_env=c["model_env"], key_env=key_env, seed=seed)
 
 
-def writer_from_config(cfg):
+def writer_from_config(cfg, key_env=None):
     """The first-email writer (and its judge): temperature 0 and the tailoring seed, so one lead gets the
     same email and the same verdict run after run. llm.temperature no longer applies to the writer."""
-    return from_config(cfg, temperature=0.0, seed=cfg.get("resume", {}).get("llm_seed"))
+    return from_config(cfg, temperature=0.0, seed=cfg.get("resume", {}).get("llm_seed"), key_env=key_env)
 
 
-def fallback_from_config(cfg, *, temperature=None, seed=None):
+def fallback_from_config(cfg, *, temperature=None, seed=None, key_env=None):
     """The GEMINI_FALLBACK_MODEL model (same key), or None when it isn't set."""
     c = cfg["llm"]
-    model, key = os.environ.get("GEMINI_FALLBACK_MODEL"), os.environ.get(c["key_env"])
+    key_env = key_env or c["key_env"]
+    model, key = os.environ.get("GEMINI_FALLBACK_MODEL"), os.environ.get(key_env)
     if not model or not key:
         return None
     return GeminiLLM(model, key, c["temperature"] if temperature is None else temperature,
-                     model_env="GEMINI_FALLBACK_MODEL", key_env=c["key_env"], seed=seed)
+                     model_env="GEMINI_FALLBACK_MODEL", key_env=key_env, seed=seed)
 
 
 class FakeLLM:

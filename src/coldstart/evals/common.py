@@ -83,19 +83,97 @@ def clean(x):
     return json.loads(json.dumps(x, default=str).replace("NaN", "null"))
 
 
-def write_results(results, *, day=None, out_dir=None, header=""):
-    """evals/results/<date>.md + .json. Several runs on one day overwrite that day's files."""
+def write_results(results, *, day=None, out_dir=None, header="", suffix=""):
+    """evals/results/<date><suffix>.md + .json. Several valid runs on one day overwrite that day's files;
+    an invalid run (suffix "-invalid") never touches them."""
     out_dir = Path(out_dir or RESULTS)
     out_dir.mkdir(parents=True, exist_ok=True)
     day = (day or date.today()).isoformat()
     md = [f"# Coldstart evals – {day}", ""] + ([header, ""] if header else [])
     for name, r in results.items():
         md.append(r.get("md") or f"## {name}\n\n(no output)\n")
-    (out_dir / f"{day}.md").write_text("\n".join(md).rstrip() + "\n")
+    (out_dir / f"{day}{suffix}.md").write_text("\n".join(md).rstrip() + "\n")
     data = {name: {k: v for k, v in r.items() if k != "md"} for name, r in results.items()}
-    (out_dir / f"{day}.json").write_text(json.dumps(clean({"date": day, **data}), indent=2, ensure_ascii=False) + "\n")
-    return out_dir / f"{day}.md", out_dir / f"{day}.json"
+    (out_dir / f"{day}{suffix}.json").write_text(json.dumps(clean({"date": day, **data}), indent=2,
+                                                               ensure_ascii=False) + "\n")
+    return out_dir / f"{day}{suffix}.md", out_dir / f"{day}{suffix}.json"
 
 
 def isnan(x):
     return isinstance(x, float) and math.isnan(x)
+
+
+# ---- LLM call accounting: which calls the API never answered, and why ---------------------------------
+
+def api_error_of(e):
+    """{code, status, message} of an API failure (google-genai ClientError/ServerError, HTTP, network);
+    None for anything that isn't the API refusing or failing (e.g. a content/parse error)."""
+    from ..writer.llm import LLMConfigError, LLMTransientError, is_transient
+    cause = e.__cause__ if isinstance(e, (LLMConfigError, LLMTransientError)) and e.__cause__ else e
+    if not (is_transient(cause) or getattr(cause, "code", None) or isinstance(e, LLMConfigError)):
+        return None
+    msg = getattr(cause, "message", None) or str(cause)
+    return {"code": getattr(cause, "code", None), "status": getattr(cause, "status", None),
+            "message": " ".join(str(msg).split())[:300]}
+
+
+def error_text(err):
+    head = " ".join(str(x) for x in (err.get("code"), err.get("status")) if x)
+    return f"{head}: {err.get('message', '')}" if head else err.get("message", "")
+
+
+class CallStats:
+    """Every LLM call a suite makes and every API error among them."""
+
+    def __init__(self):
+        self.calls, self.errors = 0, []
+
+    def mark(self):
+        return len(self.errors)
+
+    def since(self, mark):
+        return self.errors[mark:]
+
+
+class Recorder:
+    """Wraps a model: counts calls into a CallStats and records API errors (then re-raises)."""
+
+    def __init__(self, llm, stats):
+        self.llm, self.stats = llm, stats
+
+    def complete_json(self, system, user, schema):
+        self.stats.calls += 1
+        try:
+            return self.llm.complete_json(system, user, schema)
+        except Exception as e:
+            err = api_error_of(e)
+            if err:
+                self.stats.errors.append(err)
+            raise
+
+
+def invalid_reason(stats):
+    """'API unavailable: <most common error>' when more than half the section's LLM calls failed."""
+    if not stats or not stats.calls or len(stats.errors) * 2 <= stats.calls:
+        return None
+    from collections import Counter
+    top, _ = Counter(error_text(e) for e in stats.errors).most_common(1)[0]
+    return f"API unavailable: {top[:200]}"
+
+
+def apply_validity(name, res, stats):
+    """Attach the call accounting; a section where most calls failed reports no rates, only why."""
+    from collections import Counter
+    if stats is None:
+        return res
+    res["llm_calls"], res["llm_failed"] = stats.calls, len(stats.errors)
+    res["api_errors"] = [{"error": t, "count": n} for t, n in
+                         Counter(error_text(e) for e in stats.errors).most_common(5)]
+    reason = invalid_reason(stats)
+    if reason:
+        keep = ("llm_calls", "llm_failed", "api_errors", "rows", "mode")
+        res = {k: v for k, v in res.items() if k in keep}
+        res["invalid"] = reason
+        res["md"] = (f"## {name.capitalize()}\n\n**INVALID ({reason})**: {res['llm_failed']} of {res['llm_calls']} "
+                     "LLM calls failed, so no rates are reported.\n")
+    return res

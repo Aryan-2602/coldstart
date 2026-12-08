@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -116,10 +117,10 @@ def _parse_ts(s):
 
 # ---- optional LLM classification ------------------------------------------
 
-def gemini_classifier(out=print):
-    """A classify(text) -> label|None callable, or None if GEMINI_API_KEY is not set.
-    Any failure returns None: an LLM call must never fail the sync."""
-    key = os.environ.get("GEMINI_API_KEY")
+def gemini_classifier(out=print, key_env="GEMINI_API_KEY", on_error=None):
+    """A classify(text) -> label|None callable, or None if the key (GEMINI_API_KEY) is not set.
+    Any failure returns None: an LLM call must never fail the sync. on_error(api_error_dict) hears why."""
+    key = os.environ.get(key_env)
     if not key:
         return None
     model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
@@ -140,6 +141,15 @@ def gemini_classifier(out=print):
             return word if word in CLASSIFY_LABELS else "other"
         except Exception as e:
             out(f"  ! classify skipped ({type(e).__name__})")
+            if on_error is not None:
+                msg = str(e)
+                if isinstance(e, urllib.error.HTTPError):
+                    try:
+                        msg = json.loads(e.read().decode("utf-8", "replace"))["error"]["message"]
+                    except Exception:
+                        pass
+                on_error({"code": getattr(e, "code", None), "status": getattr(e, "reason", None),
+                          "message": str(msg)[:300]})
             return None
     return classify
 

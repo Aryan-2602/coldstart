@@ -376,6 +376,17 @@ coldstart eval critic                # or writer | resume | sourcing | replies
 coldstart eval all --offline         # FakeLLMs, no network (what the tests run)
 ```
 
+**Key:** `coldstart eval` uses `GEMINI_EVAL_API_KEY` when it is set (put it in `.env`), else
+`GEMINI_API_KEY`. Give evals their own key (a second Google AI Studio project) so a full run (~400
+requests at `--runs 3`) can't use up the free-tier quota (500 requests/day per model) that the scheduled
+RUNs need; the command prints which key it used.
+
+**API failures:** every LLM call is counted, and each failed one is recorded in the JSON with its status
+code and message (per row in `api_errors`, plus a per-section summary). Runs the API never answered are left out of
+the rates. If more than half of a section's calls fail, that section is reported as `INVALID (API
+unavailable: <reason>)` with no rates, the run is saved as `evals/results/<date>-invalid.md` + `.json`,
+the day's good results file is left alone, and the command exits 1.
+
 Results go to `evals/results/<date>.md` + `.json` (metrics only). Fixtures in `evals/fixtures/` are
 synthetic: an invented candidate (`candidate.yaml`), 10 invented leads on `.example` domains, 42 labelled
 middles, 5 job descriptions, 21 inbound messages. The only real-data inputs stay on your machine: the
@@ -402,8 +413,8 @@ Latest (2026-12-07, real LLM, 3 runs; full report in `evals/results/2026-12-07.m
 | sourcing | skipped (no `sourcing_labels.csv` yet) |
 | replies | 100% (21/21) |
 
-Reproduce: `coldstart eval all --runs 3` (needs `GEMINI_API_KEY`; the resume page fill needs a passing
-`resume render-base`).
+Reproduce: `coldstart eval all --runs 3` (needs `GEMINI_EVAL_API_KEY` or `GEMINI_API_KEY`; the resume page
+fill needs a passing `resume render-base`).
 <!-- /EVAL-HEADLINE -->
 
 ## Follow-ups (component 4)

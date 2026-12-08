@@ -20,10 +20,13 @@ class Env:
         self.real_cfg, self.llm_factory, self.judge_factory = real_cfg, llm_factory, judge_factory
         self.tailor_llm_factory, self.sourcing_llm, self.classifier = tailor_llm_factory, sourcing_llm, classifier
         self.bank, self.full_bank, self.cands, self.fit = bank, full_bank, cands, fit
+        self.classifier_factory, self.key_env = None, None
 
 
 def run(names, *, runs=3, offline=False, env=None, fixtures=None, out_dir=None, out=print, today=None,
         sleep=None):
+    """Runs the suites and writes evals/results/<date>.md + .json, or <date>-invalid.md + .json when a
+    section is INVALID (most of its LLM calls failed), so a quota-hit run never replaces good results."""
     names = list(SUITES) if names in (None, "all", ["all"]) else ([names] if isinstance(names, str) else names)
     env = env or Env()
     cfg = C.eval_config(env.real_cfg, fixtures)
@@ -31,29 +34,47 @@ def run(names, *, runs=3, offline=False, env=None, fixtures=None, out_dir=None, 
     results = {}
     for name in names:
         out(f"== {name}")
+        stats = C.CallStats()
         try:
-            results[name] = _one(name, cfg, env, runs=runs, offline=offline, fixtures=fixtures, out=out,
-                                 today=today, sleep=sleep)
+            res = _one(name, cfg, env, runs=runs, offline=offline, fixtures=fixtures, out=out, today=today,
+                       sleep=sleep, stats=stats)
+            res = C.apply_validity(name, res, stats)
         except Exception as e:
             msg = f"{type(e).__name__}: {str(e)[:300]}"
             out(f"  error: {msg}")
-            results[name] = {"error": msg, "md": f"## {name.capitalize()}\n\nfailed: {msg}\n"}
-        results[name]["mode"] = "offline" if offline else "real"
+            res = {"error": msg, "md": f"## {name.capitalize()}\n\nfailed: {msg}\n"}
+            res = C.apply_validity(name, res, stats)
+        res["mode"] = "offline" if offline else "real"
+        if res.get("invalid"):
+            out(f"  INVALID ({res['invalid']})")
+        results[name] = res
+    invalid = [n for n, r in results.items() if r.get("invalid")]
     header = f"Mode: **{mode}**. Runs per item: {runs}. Fixtures are synthetic (evals/fixtures)."
-    md, js = C.write_results(results, day=today, out_dir=out_dir, header=header)
+    if invalid:
+        header += (f"\n\n**This run is INVALID for: {', '.join(invalid)}.** It was saved as -invalid and did not "
+                   "replace the day's results.")
+    if not offline and getattr(env, "key_env", None):
+        header += f" Key: {env.key_env}."
+    md, js = C.write_results(results, day=today, out_dir=out_dir, header=header,
+                             suffix="-invalid" if invalid else "")
     return results, md, js
 
 
-def _one(name, cfg, env, *, runs, offline, fixtures, out, today, sleep):
+def _wrap(factory, stats):
+    return (lambda: C.Recorder(factory(), stats)) if factory else None
+
+
+def _one(name, cfg, env, *, runs, offline, fixtures, out, today, sleep, stats):
     if name == "critic":
         judge = critic_eval.offline_judge() if offline else env.judge_factory()
-        res = critic_eval.run(cfg, judge, fixtures, out=out)
+        res = critic_eval.run(cfg, C.Recorder(judge, stats), fixtures, out=out, stats=stats)
         res["md"] = critic_eval.markdown(res, "Judge: offline FakeLLM that always passes (rules + grounding only)."
                                          if offline else "Judge: the configured LLM (rules + grounding + judge).")
         return res
     if name == "writer":
         factory = (lambda: writer_eval.offline_llm(fixtures)) if offline else env.llm_factory
-        res = writer_eval.run(cfg, factory, runs=runs, fixtures=fixtures, out=out, sleep=sleep)
+        res = writer_eval.run(cfg, _wrap(factory, stats), runs=runs, fixtures=fixtures, out=out, sleep=sleep,
+                              stats=stats)
         res["md"] = writer_eval.markdown(res, "Writer and judge: " + ("offline FakeLLM." if offline else
                                                                       "the configured LLM, nothing stored."))
         return res
@@ -67,8 +88,8 @@ def _one(name, cfg, env, *, runs, offline, fixtures, out, today, sleep):
         else:
             full, bank, cands, fit, factory = env.full_bank, env.bank, env.cands, env.fit, env.tailor_llm_factory
             rcfg = env.real_cfg
-        res = resume_eval.run(rcfg, full, bank, factory, fit=fit, runs=runs, cands=cands, fixtures=fixtures,
-                              out=out, sleep=sleep)
+        res = resume_eval.run(rcfg, full, bank, _wrap(factory, stats), fit=fit, runs=runs, cands=cands,
+                              fixtures=fixtures, out=out, sleep=sleep, stats=stats)
         res["md"] = resume_eval.markdown(res, "Bank: " + ("synthetic (fixtures/resume_bank.yaml); page: offline line "
                                                           "estimate." if offline else
                                                           "your reviewed bank; page: the layout model on your "
@@ -81,10 +102,14 @@ def _one(name, cfg, env, *, runs, offline, fixtures, out, today, sleep):
             llm, bank = FakeLLM({"roles": []}), B.eligible(resume_eval.offline_bank(fixtures))
         else:
             llm, bank = env.sourcing_llm, env.bank
-        return sourcing_eval.run(env.real_cfg or cfg, llm, bank, fixtures=fixtures, out=out,
-                                 today=today or date.today())
+        return sourcing_eval.run(env.real_cfg or cfg, C.Recorder(llm, stats) if llm else llm, bank,
+                                 fixtures=fixtures, out=out, today=today or date.today())
     if name == "replies":
-        res = replies_eval.run(None if offline else env.classifier, fixtures, out=out)
+        classify = None
+        if not offline:
+            factory = getattr(env, "classifier_factory", None)
+            classify = factory(on_error=stats.errors.append) if factory else env.classifier
+        res = replies_eval.run(classify, fixtures, out=out, stats=stats)
         res["md"] = replies_eval.markdown(res, "Classifier: " + ("none (header and sender rules only)." if offline
                                                                  else "the sync's Gemini classifier."))
         return res

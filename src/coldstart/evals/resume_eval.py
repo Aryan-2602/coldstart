@@ -94,13 +94,15 @@ def canonical(sel):
                        "bullets": {k: [b["bank_id"] for b in v] for k, v in sel["bullets"].items()}}, sort_keys=True)
 
 
-def run(cfg, full_bank, bank, llm_factory, fit=None, runs=3, cands=None, fixtures=None, out=print, sleep=None):
+def run(cfg, full_bank, bank, llm_factory, fit=None, runs=3, cands=None, fixtures=None, out=print, sleep=None,
+        stats=None):
     cands = SK.candidates(bank) if cands is None else cands
     rows = []
     for jd in jds(fixtures):
         lead = {"id": 0, "company": jd["company"], "title": jd["title"], "company_context": ""}
         src = T.source_text(lead, jd["text"])
         for k in range(runs):
+            mark = stats.mark() if stats else 0
             model = llm_factory()
             r = T.tailor_lead(cfg, bank, lead, src, model, sleep=sleep, cands=cands)
             final = r.final
@@ -120,6 +122,7 @@ def run(cfg, full_bank, bank, llm_factory, fit=None, runs=3, cands=None, fixture
             if sel:
                 row["contradictions"] = page_contradictions(sel, full_bank)
                 row["selection"] = canonical(sel)
+            row["api_errors"] = stats.since(mark) if stats else []
             rows.append(row)
             out(f"  {jd['id']} run {k + 1}: {final.status}"
                 + (f", {row.get('pages')} page(s), fill {row.get('fill')}" if "pages" in row else "")

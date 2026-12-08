@@ -22,18 +22,22 @@ def as_gmail(m):
             "payload": {"headers": hs, "mimeType": "text/plain", "body": {"data": data}}}
 
 
-def run(classify, fixtures=None, out=print):
+def run(classify, fixtures=None, out=print, stats=None):
     rows = []
     for m in messages(fixtures):
         answered = []
+        mark = stats.mark() if stats else 0
 
         def tracked(text):             # the sync's classifier returns None when the API fails
+            if stats:
+                stats.calls += 1
             r = classify(text)
             answered.append(r is not None)
             return r
         got = classify_message(as_gmail(m), tracked if classify else None)
         rows.append({"id": m["id"], "label": m["label"], "got": got,
-                     "unmeasured": bool(classify) and bool(answered) and not answered[-1]})
+                     "unmeasured": bool(classify) and bool(answered) and not answered[-1],
+                     "api_errors": stats.since(mark) if stats else []})
         out(f"  {m['id']:3} {m['label']:11} -> {got}{'' if got == m['label'] else '   MISS'}")
     return summarize(rows)
 

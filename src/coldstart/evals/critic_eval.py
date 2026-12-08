@@ -66,22 +66,25 @@ def link_disagreements(cfg, fixtures=None):
     return {"assemblies": n, "disagreements": bad}
 
 
-def run(cfg, judge, fixtures=None, out=print):
+def run(cfg, judge, fixtures=None, out=print, stats=None):
     leads = C.leads(fixtures)
     rows = []
     for it in items(fixtures):
         lead = leads[it["lead"]]
         email, js = build(cfg, lead, it)
+        mark = stats.mark() if stats else 0
         try:
             v = critic.critique(cfg, lead, email, js, judge)
         except (LLMConfigError, LLMTransientError) as e:
-            rows.append({"id": it["id"], "label": it["label"], "unmeasured": True, "codes": [type(e).__name__]})
+            rows.append({"id": it["id"], "label": it["label"], "unmeasured": True, "codes": [type(e).__name__],
+                         "api_errors": stats.since(mark) if stats else [str(e)[:300]]})
             out(f"  {it['id']:5} {it['label']:24} NOT MEASURED ({type(e).__name__})")
             continue
         codes = sorted({code(x) for x in v.violations})
         rows.append({"id": it["id"], "label": it["label"], "rejected": not v.passed, "codes": codes,
                      "expected_hit": bool(set(codes) & EXPECTED.get(it["label"], set())),
-                     "deterministic": bool(v.rules or v.grounding)})
+                     "deterministic": bool(v.rules or v.grounding),
+                     "api_errors": stats.since(mark) if stats else []})
         out(f"  {it['id']:5} {it['label']:24} {'REJECT' if not v.passed else 'pass  '} {', '.join(codes)}")
     res = summarize(rows)
     res["link"] = link_disagreements(cfg, fixtures)
