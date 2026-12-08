@@ -43,7 +43,8 @@ def run(cfg, writer_factory, runs=3, fixtures=None, out=print, sleep=None):
             first, final = r.attempts[0], r.final
             judge = (final.verdict.judge or {}) if final.verdict else {}
             scores = {d: (judge.get(d) or {}).get("score") for d in DIMS} if isinstance(judge, dict) else {}
-            rows.append({"lead": fid, "run": k + 1, "first_pass": first.status == "approved",
+            rows.append({"lead": fid, "run": k + 1, "unmeasured": final.status == "error",
+                         "first_pass": first.status == "approved",
                          "final_pass": r.approved, "attempts": len(r.attempts), "status": final.status,
                          "scores": scores, "words": word_count(final.body) if final.body else None,
                          "codes": sorted({str(v).split(":")[0] for a in r.attempts for v in a.violations})})
@@ -53,6 +54,8 @@ def run(cfg, writer_factory, runs=3, fixtures=None, out=print, sleep=None):
 
 
 def summarize(rows, runs):
+    all_rows = rows
+    rows = [r for r in rows if not r.get("unmeasured")]
     n = len(rows)
     per_lead = {}
     for r in rows:
@@ -60,7 +63,8 @@ def summarize(rows, runs):
     spread = {d: C.mean([C.stdev([r["scores"].get(d) for r in rs]) for rs in per_lead.values()]) for d in DIMS}
     words = [r["words"] for r in rows if r["final_pass"] and r["words"]]
     from collections import Counter
-    res = {"leads": len(per_lead), "runs": runs, "n": n,
+    res = {"leads": len({r["lead"] for r in all_rows}), "runs": runs, "n": n,
+           "not_measured": len(all_rows) - n,
            "first_attempt_pass": C.rate(sum(r["first_pass"] for r in rows), n),
            "final_pass": C.rate(sum(r["final_pass"] for r in rows), n),
            "mean_attempts": C.mean([r["attempts"] for r in rows]),
@@ -70,14 +74,15 @@ def summarize(rows, runs):
                                                if len({r["final_pass"] for r in rs}) > 1),
            "words": {"mean": C.mean(words), "min": min(words) if words else None, "max": max(words) if words else None},
            "violation_codes": dict(Counter(c for r in rows for c in r["codes"]).most_common(10)),
-           "rows": rows}
+           "rows": all_rows}
     res["md"] = markdown(res)
     return res
 
 
 def markdown(res, note=""):
     sd, mu, w = res["judge_score_stdev_across_runs"], res["judge_score_mean"], res["words"]
-    lines = [f"## Writer ({res['leads']} synthetic leads x {res['runs']} runs = {res['n']} emails)", "", note, "",
+    lines = [f"## Writer ({res['leads']} synthetic leads x {res['runs']} runs)", "", note, "",
+             C.not_measured_note(res.get("not_measured", 0), res["n"] + res.get("not_measured", 0)),
              f"- first-attempt pass rate: **{C.pct(res['first_attempt_pass'])}**",
              f"- final pass rate (after up to 2 rewrites): **{C.pct(res['final_pass'])}**; "
              f"mean attempts {res['mean_attempts']}",

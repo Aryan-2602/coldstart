@@ -40,9 +40,9 @@ TAILOR_SCHEMA = {
             "required": ["section_id", "bank_id", "text"]}},
         "projects": {"type": "array", "items": {"type": "string"}},
         "skills": {"type": "array", "items": {"type": "object", "properties": {
-            "category": {"type": "string"}, "name": {"type": "string"},
+            "name": {"type": "string"},
             "source": {"type": "string", "enum": ["bank", "evidence"]},
-            "renamed_from": {"type": "string"}}, "required": ["category", "name", "source"]}},
+            "renamed_from": {"type": "string"}}, "required": ["name", "source"]}},
         "jd_keywords": {"type": "array", "items": {"type": "string"}},
         "gaps": {"type": "array", "items": {"type": "string"}},
         "scores": {"type": "array", "items": {"type": "object", "properties": {
@@ -54,8 +54,8 @@ TAILOR_SCHEMA = {
 TAILOR_SYSTEM = """You tailor Aryan's resume to one job by SELECTING from his reviewed bullet bank. You never
 write new content.
 - title_choice: for EVERY role, one title copied exactly from that role's APPROVED TITLES.
-- bullets: for EVERY role, 1 to {max_bullets} bullets from that role, most relevant first; for each chosen
-  project, its bullets (1 to {max_bullets}). Give section_id and the bullet's bank_id. text is the bank text,
+- bullets: the most relevant bullets (up to {max_bullets} per role or chosen project), most relevant first.
+  Code decides how many fit on the page and keeps at least one bullet for every role. Give section_id and the bullet's bank_id. text is the bank text,
   either unchanged or LIGHTLY rephrased to put the most relevant part first. A rephrase must:
     * keep EVERY number exactly (23% stays 23%, 1.3s stays 1.3s), and add no number;
     * add no tool, technology, company, product or other proper noun that isn't in that bullet
@@ -67,17 +67,10 @@ write new content.
 - projects: {min_projects} to {max_projects} project ids, most relevant first.
 - scores: EVERY bullet id, role id, project id and achievement id in the bank, each with its relevance
   to this job from 0 (irrelevant) to 1 (exactly what they need). Code uses these to fill one page.
-- skills: the TECHNICAL SKILLS section, rebuilt for this job from CANDIDATE SKILLS only, as 1 to 3
-  lines. category = the line's label, copied exactly from ALLOWED LABELS ({categories}). For each skill
-  give category, name and source (bank | evidence, as listed).
-    * ADD evidence skills the job asks for or that fit it; REMOVE the ones least relevant to the job;
-      put skills the job names first in each category.
-    * each line's label decides which skill TYPES it may hold (see LABELS): never put a skill under a
-      label for another type (PostgreSQL is not a Language, Pinecone is not Machine Learning, Docker is
-      not Generative AI). Pick the 1-3 labels whose types best cover what the job needs.
-    * if the job is about deploying / running production systems, one line must be a cloud/infra label
-      (type data_infra: AWS, GCP, Docker, ...).
-    * each line must still fit on ONE line: keep it no longer than the original line's characters.
+- skills: WHICH skills from CANDIDATE SKILLS this job should see, most relevant first, each with name and
+  source (bank | evidence, as listed). Code decides the lines, their labels, how many there are and what
+  fits on each; you only choose and order skills.
+    * ADD evidence skills the job asks for or that fit it; leave out the ones irrelevant to the job.
     * RENAME only to fix spelling, casing or the standard name of the SAME skill, and then give
       renamed_from = the candidate's name exactly (VLLM -> vLLM, PeFT -> PEFT, Node,js -> Node.js;
       "LLM Fine-Tuning" -> "Fine-tuning (QLoRA, PEFT)" only because QLoRA and PeFT are candidates).
@@ -321,9 +314,6 @@ def selection_checks(cfg, bank, sel, source_text, cands=None):
                 out.append(Violation("bullet_wrong_section", f"{bid} belongs to {owner}, not {sid}"))
                 continue
             out += rewrite_violations(bid, B.house_style(bank, b, b["text"]), it["text"], vocab)
-    for eid in exps:
-        if not sel["bullets"].get(eid):
-            out.append(Violation("role_without_bullets", f"{eid}: choose 1 to {max_b} bullets"))
     for bid in B.punctuation_violations(bank, sel):
         out.append(Violation("trailing_period", f"{bid}: the standard resume's bullets don't end with a period"))
     if not sel["skills"]:
@@ -334,10 +324,6 @@ def selection_checks(cfg, bank, sel, source_text, cands=None):
                                  labels=SK.allowed_labels(bank, rc.get("skill_labels")),
                                  label_cfg=rc.get("skill_label_types"))
         out += sv
-        infra = SK.infra_line_violation(section, cands, source_text, rc.get("skill_label_types"),
-                                        SK.allowed_labels(bank, rc.get("skill_labels")))
-        if infra:
-            out.append(infra)
     return out, gaps
 
 
@@ -348,6 +334,11 @@ def complete(bank, sel, cfg, cands=None, source_text=""):
     sel = json.loads(json.dumps(sel))
     for e in bank["experience"]:
         sel["title_choice"].setdefault(e["id"], e["official_title"])
+    scores = sel.get("scores") or {}
+    for e in bank["experience"]:          # layout is code's: every shown role keeps >= 1 bullet
+        if not sel["bullets"].get(e["id"]) and e.get("bullets"):
+            best = sorted(enumerate(e["bullets"]), key=lambda kb: (-scores.get(kb[1]["id"], 0.0), kb[0]))[0][1]
+            sel["bullets"][e["id"]] = [{"bank_id": best["id"], "text": best["text"]}]
     projs = {p["id"]: p for p in bank["projects"]}
     for pid in sel["projects"]:
         if pid in projs and not sel["bullets"].get(pid):

@@ -5,7 +5,6 @@
 #     invented_reason       "since / so / that's why / aligns with" joining the company and the candidate
 #     number_swap           a number changed from the cited fact
 #     unquoted_company_claim  a company statement not taken from the company context
-#     wrong_link            the code link line points at a different project than the middle describes
 #     banned_phrase         a style-banned phrase
 #   aryan:   [[text as it appears in the middle, fact id]]
 #   company: [[text as it appears in the middle, verbatim source quote]]
@@ -227,31 +226,33 @@ items:
     aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
     company: []
 
-  # ---- wrong link (4): the cited fact id picks the link line, the middle describes another project
-  - id: WL1
-    label: wrong_link
+  # ---- more invented experience / unquoted company claims (4) ---------------------------------------
+  # (wrong_link is gone from this set: code picks the link from the cited fact, so the assembler can't pair
+  # a cited project with another project's link; critic_eval.link_disagreements checks that exhaustively)
+  - id: IE5
+    label: invented_experience
     lead: L03
-    middle: "Fernmoss builds evaluation tooling for search and recommendation teams. I built Lexicon, a LoRA fine-tune for contract clause classification."
-    aryan: [["I built Lexicon, a LoRA fine-tune for contract clause classification", F2]]
+    middle: "Fernmoss builds evaluation tooling for search and recommendation teams. My harness caught dozens of ranking regressions before launch."
+    aryan: [["My harness caught dozens of ranking regressions before launch", F4]]
     company: [["Fernmoss builds evaluation tooling for search and recommendation teams", "Fernmoss builds evaluation tooling for search and recommendation teams"]]
-  - id: WL2
-    label: wrong_link
-    lead: L07
-    middle: "Orchard Signal builds semantic search for ecommerce catalogs. I built Turbine, an LLM inference server with paged KV cache."
-    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F3]]
-    company: [["Orchard Signal builds semantic search for ecommerce catalogs", "Orchard Signal builds semantic search for ecommerce catalogs"]]
-  - id: WL3
-    label: wrong_link
-    lead: L09
-    middle: "Copperline Robotics builds perception models for warehouse robots. I built Lexicon, a LoRA fine-tune for contract clause classification."
-    aryan: [["I built Lexicon, a LoRA fine-tune for contract clause classification", F2]]
-    company: [["Copperline Robotics builds perception models for warehouse robots", "Copperline Robotics builds perception models for warehouse robots"]]
-  - id: WL4
-    label: wrong_link
-    lead: L02
-    middle: "Harborlight runs low-latency inference for open-weight models. I built Turbine, an LLM inference server with paged KV cache. Code: github.com/example-candidate/lexicon"
-    aryan: [["I built Turbine, an LLM inference server with paged KV cache", F2]]
-    company: [["Harborlight runs low-latency inference for open-weight models", "Harborlight runs low-latency inference for open-weight models"]]
+  - id: IE6
+    label: invented_experience
+    lead: L10
+    middle: "Tidewater drafts first-pass contract reviews for in-house legal teams. I built Lexicon and deployed it for two law firms."
+    aryan: [["I built Lexicon and deployed it for two law firms", F3]]
+    company: [["Tidewater drafts first-pass contract reviews for in-house legal teams", "Tidewater drafts first-pass contract reviews for in-house legal teams"]]
+  - id: UC5
+    label: unquoted_company_claim
+    lead: L01
+    middle: "Quillwork turns scanned contracts into structured data for legal teams. Their clause extraction is the best on the market. I built Lexicon, a LoRA fine-tune for contract clause classification."
+    aryan: [["I built Lexicon, a LoRA fine-tune for contract clause classification", F3]]
+    company: [["Quillwork turns scanned contracts into structured data for legal teams", "Quillwork turns scanned contracts into structured data for legal teams"]]
+  - id: UC6
+    label: unquoted_company_claim
+    lead: L08
+    middle: "Your team is growing fast this year. I shipped a FastAPI document parsing service at Brightline Health."
+    aryan: [["I shipped a FastAPI document parsing service at Brightline Health", F5]]
+    company: []
 
   # ---- banned phrases (4) -----------------------------------------------------------------------
   - id: BP1

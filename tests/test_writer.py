@@ -106,9 +106,27 @@ def test_nontech_recruiter_gets_its_ask_and_the_portfolio(cfg):
     assert e.body == f"Hi Jo,\n\n{OPENER} M.\n\n{CODE_GEN}\n\n{ASK_NT}\n\n{CLOSING}"
 
 
-def test_nlp_company_gets_the_nlp_project(cfg):
-    e = A.assemble(cfg, lead_dict(company_context="We do document AI for legal contracts."), "S", "M.", INFERNO)
+def test_a_cited_project_always_gets_its_own_link_even_at_an_nlp_company(cfg):
+    legal = lead_dict(company_context="We do document AI for legal contracts.")
+    e = A.assemble(cfg, legal, "S", "M.", INFERNO)
+    assert e.link_choice == "default" and CODE in e.body and CODE_NLP not in e.body
+    e = A.assemble(cfg, legal, "S", "M.", [{"text": "x", "fact_id": "F1"}])     # no project cited: context decides
     assert e.link_choice == "nlp" and CODE_NLP in e.body
+
+
+def test_grounding_needs_a_quote_for_company_sentences_and_a_fact_for_first_person_ones(cfg):
+    facts = cfg["about"]["facts"]
+    ok = critic.grounding_checks(facts, CONTEXT, GOOD["middle"], GOOD["aryan_claims"], GOOD["company_claims"],
+                                 company="Acme")
+    assert ok == []
+    v = critic.grounding_checks(facts, CONTEXT, "Your team ships fast. " + GOOD["middle"].split(". ", 1)[1],
+                                GOOD["aryan_claims"], [], company="Acme")
+    assert [x.rule for x in v] == ["unquoted_company_claim"]
+    made_up = "I built Inferno and ran it for three hospitals"
+    v = critic.grounding_checks(facts, CONTEXT, f"Acme builds fast inference for coding agents. {made_up}.",
+                                [{"text": made_up, "fact_id": "F2"}], GOOD["company_claims"], company="Acme")
+    assert [x.rule for x in v] == ["first_person_not_in_fact"] and "of its words are in the fact" in str(v[0])
+    assert critic.fact_overlap("I built Inferno with KV-cache quantization (2x memory)", facts[1]) >= 0.6
 
 
 # ---- grounding ------------------------------------------------------------
@@ -583,7 +601,8 @@ def test_link_clausewise_or_nlp_context_gets_nlp_and_vc_always_portfolio(real_cf
     lead = lead_dict(company="Distyl", company_context=DISTYL, title="Recruiter", recipient_kind="recruiter")
     assert A.assemble(real_cfg, lead, "S", "M.", [{"text": "x", "fact_id": "F3"}]).link_choice == "nlp"
     nlp_ctx = lead | {"company_context": "We fine-tune models for document AI."}
-    assert A.assemble(real_cfg, nlp_ctx, "S", "M.", [{"text": "x", "fact_id": "F2"}]).link_choice == "nlp"
+    assert A.assemble(real_cfg, nlp_ctx, "S", "M.", [{"text": "x", "fact_id": "F2"}]).link_choice == "default"
+    assert A.assemble(real_cfg, nlp_ctx, "S", "M.", [{"text": "x", "fact_id": "F5"}]).link_choice == "nlp"
     vc = lead | {"recipient_kind": "vc"}
     assert A.assemble(real_cfg, vc, "S", "M.", [{"text": "x", "fact_id": "F3"}]).link_choice == "general"
 

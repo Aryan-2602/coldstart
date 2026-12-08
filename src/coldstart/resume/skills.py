@@ -283,18 +283,9 @@ def find(cands, name):
 
 
 def candidates_block(bank, cands, labels=None, label_cfg=None):
-    """The tailor prompt's view: the original lines (with their length), which skill types each
-    allowed label may hold, and every candidate grouped by type (with the bullets that evidence it)."""
-    orig = original_lines(bank)
-    labels = labels or categories(bank)
-    lines = ["ORIGINAL LINES (each new line must fit on ONE line, at most about "
-             f"{max(line_budgets(bank).values(), default=120)} characters with its label):"]
-    lines += [f"  {cat}: {', '.join(ns)}" for cat, ns in orig.items()]
-    lines.append("LABELS and the skill types each may hold (a skill under any other label is rejected):")
-    for lab in labels:
-        ts = label_types(lab, label_cfg)
-        lines.append(f"  {lab}: " + (", ".join(f"{t}{' (built for LLMs only)' if o else ''}" for t, o in ts.items())
-                                     or "any"))
+    """The tailor prompt's view: every candidate grouped by type (with the bullets that evidence it).
+    Lines, labels and widths are code's decision (resolve), so the prompt doesn't show them."""
+    lines = []
     lines.append("CANDIDATES by type:")
     for t in TYPES:
         cs = [c for c in cands if c.type == t]
@@ -347,15 +338,36 @@ def _added_tools(old, new, vocab):
     return [t for t in new_terms(old, new, vocab) if alnum(t)]
 
 
-def resolve(bank, cands, items, *, job_text="", missing=(), vocab=(), labels=None, label_cfg=None):
-    """Check the LLM's skills items [{category, name, source?, renamed_from?}] against the candidates.
+def label_for(base, cats, label_cfg=None, used=()):
+    """The line a skill goes on, decided by code: its bank category when that label is allowed and takes
+    its type, else a line already in use that takes it, else the first allowed label that does."""
+    def ok(l):
+        return l in cats and (not base.type or label_accepts(l, base.type, base.llm, label_cfg, name=base.name))
+    for l in [base.category, *used, *cats]:
+        if l and ok(l):
+            return l
+    return None
 
-    Returns (violations, section) where section = {category: [{name, source, renamed_from?, evidence?}]}
-    holds only the valid items: 1-3 lines under allowed labels (default: the original categories), in
-    label order, JD-matching skills first."""
+
+def _line_rank(section, job_text, cats):
+    return sorted(section, key=lambda l: (-sum(jd_match(e, job_text) for e in section[l]), -len(section[l]),
+                                          cats.index(l) if l in cats else 99))
+
+
+def resolve(bank, cands, items, *, job_text="", missing=(), vocab=(), labels=None, label_cfg=None, notes=None):
+    """Check the LLM's skill picks [{name, source?, renamed_from?}] against the candidates and build the
+    section {label: [{name, source, renamed_from?, evidence?}]}.
+
+    The LLM only chooses WHICH skills (and spelling renames); layout is code's: each skill's label
+    (label_for), at most MAX_LINES lines (the lines with the most job-matching skills win; skills of a
+    dropped line move to a kept line that takes them), a cloud/infra line for deployment-focused jobs
+    (filled from the infra candidates), and every line trimmed to the original's width. Violations are
+    only about content (non-candidates, familiar skills, renames, duplicates); `notes` gets what code
+    moved or dropped."""
+    notes = notes if notes is not None else []
     out = []
     cats = list(labels) if labels else categories(bank)
-    section = {c: [] for c in cats}
+    section = {}
     used = set()
     for it in items:
         name = " ".join(str(it.get("name") or "").split())
@@ -374,10 +386,6 @@ def resolve(bank, cands, items, *, job_text="", missing=(), vocab=(), labels=Non
                 out.append(Violation("skill_not_evidenced", f"{name!r} is not a bank skill and no bullet names it"
                                      + (" (it's a gap: report it, never add it)" if gap else "")))
             continue
-        cat = it.get("category") or base.category
-        if cat not in cats:
-            out.append(Violation("unknown_skill_category", f"{name!r}: {cat!r} is not one of {cats}"))
-            continue
         renamed = name != base.name
         if renamed:
             if is_familiar(bank, name):
@@ -395,30 +403,55 @@ def resolve(bank, cands, items, *, job_text="", missing=(), vocab=(), labels=Non
         if base.name in used:
             out.append(Violation("duplicate_skill", f"{base.name!r} is listed twice"))
             continue
-        if base.type and not label_accepts(cat, base.type, base.llm, label_cfg, name=base.name):
-            want = ", ".join(f"{t}{' (for LLMs)' if o is True else ' (databases)' if o == 'db' else ''}"
-                             for t, o in label_types(cat, label_cfg).items())
-            out.append(Violation("skill_wrong_label", f"{name!r} is a {base.type.replace('_', '/')}"
-                                 f"{' (LLM)' if base.llm else ''} skill; {cat!r} holds {want}"))
+        cat = label_for(base, cats, label_cfg, used=list(section))
+        if cat is None:
+            notes.append(f"{name}: no allowed label takes a {base.type} skill; left out")
             continue
         used.add(base.name)
-        entry = {"name": name, "source": base.source}
+        entry = {"name": name, "source": base.source, "_base": base}
         if renamed:
             entry["renamed_from"] = base.name
         if base.source == "evidence":
             entry["evidence"] = list(base.bullets)
-        section[cat].append(entry)
+        section.setdefault(cat, []).append(entry)
+
+    infra_cands = [c for c in cands if c.type == "data_infra" and not is_database(c.name)]
+    has_infra = any("data_infra" in label_types(l, label_cfg) and label_types(l, label_cfg)["data_infra"] != "db"
+                    for l in section)
+    want_infra = deployment_focused(job_text) and infra_cands and not has_infra
+    infra_ok = [l for l in cats if label_types(l, label_cfg).get("data_infra") is False]
+    infra_label = sorted(infra_ok, key=lambda l: (0 if "cloud" in l.lower() else 1, len(label_types(l, label_cfg))))[0] \
+        if want_infra and infra_ok else None
+    room = MAX_LINES - (1 if infra_label else 0)
+    if len(section) > room:
+        keep = _line_rank(section, job_text, cats)[:room]
+        kept = {l: section[l] for l in section if l in keep}
+        for l in [l for l in section if l not in keep]:
+            for e in section[l]:
+                b = e["_base"]
+                home = next((k for k in kept if not b.type or label_accepts(k, b.type, b.llm, label_cfg, name=b.name)), None)
+                if home:
+                    kept[home].append(e)
+                    notes.append(f"{e['name']}: moved from {l!r} to {home!r} (at most {MAX_LINES} lines)")
+                else:
+                    notes.append(f"{e['name']}: left out with the {l!r} line (at most {MAX_LINES} lines)")
+        section = kept
+    if infra_label:
+        taken = {e["_base"].name for v in section.values() for e in v}
+        section[infra_label] = [{"name": c.name, "source": c.source, "_base": c,
+                                 **({"evidence": list(c.bullets)} if c.source == "evidence" else {})}
+                                for c in infra_cands if c.name not in taken]
+        notes.append(f"{infra_label}: added for a deployment-focused job")
     budget = max(line_budgets(bank).values(), default=120)
-    section = {c: order_by_job(v, job_text) for c, v in section.items() if v}
-    if len(section) > MAX_LINES:
-        out.append(Violation("too_many_skill_lines", f"{len(section)} skill lines ({', '.join(section)}); "
-                             f"use 1 to {MAX_LINES}"))
-    for cat in section:
-        n = len(line_text(cat, [e["name"] for e in section[cat]]))
-        if n > LINE_SLACK * budget:
-            out.append(Violation("skills_line_too_long", f"{cat}: {n} characters, the longest original line is "
-                                 f"{budget}; it must fit on ONE line: remove the least relevant skills"))
-    return out, section
+    ordered = {}
+    for c in [l for l in cats if l in section] + [l for l in section if l not in cats]:
+        es = order_by_job(section[c], job_text)
+        while len(es) > 1 and len(line_text(c, [e["name"] for e in es])) > LINE_SLACK * budget:
+            notes.append(f"{es[-1]['name']}: left out so the {c!r} line fits on one line")
+            es = es[:-1]
+        if es:
+            ordered[c] = [{k: v for k, v in e.items() if k != "_base"} for e in es]
+    return out, ordered
 
 
 def jd_match(entry, job_text):

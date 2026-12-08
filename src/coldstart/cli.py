@@ -292,7 +292,7 @@ def _graph_deps(cfg, a, shadow):
     deps = Deps(cfg=cfg, db_path=a.db, gmail_factory=_gmail_factory(cfg, shadow),
                 mailboxes=[m for m in gauth.MAILBOXES if gauth.is_authorized(m)],
                 now=datetime.fromisoformat(a.now) if getattr(a, "now", None) else None,
-                llm_factory=lambda: llm.from_config(cfg), fetch_factory=http.Fetcher, tailor=tailor,
+                llm_factory=lambda: llm.writer_from_config(cfg), fetch_factory=http.Fetcher, tailor=tailor,
                 check=queue.default_checker(getattr(a, "bounced", str(BOUNCED_TXT))), logs_dir=str(LOGS),
                 bounced_path=getattr(a, "bounced", str(BOUNCED_TXT)))
     deps.sourcing_llm_factory = sourcing_llm
@@ -397,7 +397,7 @@ def cmd_compose(a, conn):
     if (cfg := _cfg_or_exit()) is None:
         return 2
     try:
-        model = llm.from_config(cfg)
+        model = llm.writer_from_config(cfg)
     except llm.LLMError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -1312,8 +1312,8 @@ def _eval_env(cfg, conn, names):
     from .writer import llm
     from .writer.llm import RetryingLLM, fallback_from_config
     env = Env(real_cfg=cfg)
-    env.llm_factory = lambda: llm.from_config(cfg)
-    env.judge_factory = lambda: llm.from_config(cfg)
+    env.llm_factory = lambda: llm.writer_from_config(cfg)
+    env.judge_factory = lambda: llm.writer_from_config(cfg)
     rc = cfg["resume"]
     env.tailor_llm_factory = lambda: llm.from_config(cfg, temperature=rc["llm_temperature"], seed=rc["llm_seed"])
     if "sourcing" in names:

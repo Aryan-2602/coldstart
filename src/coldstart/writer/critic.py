@@ -178,6 +178,71 @@ def _reason_violations(middle, aryan_claims, company_claims, company):
     return out
 
 
+COMPANY_PRONOUN_RE = re.compile(r"\b(you|your|yours|they|their|them)\b", re.I)
+FIRST_PERSON_WORD_RE = re.compile(r"\b(i|i'm|i've|i'd|my|me|mine)\b", re.I)
+FACT_OVERLAP = 0.6
+STOPWORDS = frozenset("""a an the and or of for to in on at by with from into over under as is are was were be been
+being it its this that these those i i'm i've i'd my me mine we our you your they their them he she his her
+also then than so very more most just only which who whom what when where while about after before up down out
+built build building shipped ship shipping developed develop created create made make wrote write designed
+implemented worked work have has had did do does""".split())
+
+
+def content_tokens(text):
+    return {t for t in TOKEN_RE.findall((text or "").lower()) if t not in STOPWORDS}
+
+
+def fact_overlap(sentence, fact):
+    """Share of the sentence's content words (stopwords and generic verbs removed) found in the fact."""
+    words = content_tokens(sentence)
+    return len(words & content_tokens(fact)) / len(words) if words else 1.0
+
+
+def _company_sentence_violations(middle, aryan_claims, company_claims, company):
+    """(a) A sentence that names the company or says you/your/they/their must carry a company_claims
+    quote: otherwise it's a statement about the company nobody can check."""
+    out = []
+    comp = [norm(c.get("text")) for c in company_claims if norm(c.get("text"))]
+    aryan = [norm(c.get("text")) for c in aryan_claims if norm(c.get("text"))]
+    names = sorted(company_names(company), key=len, reverse=True)
+    name_re = re.compile(r"\b(" + "|".join(map(re.escape, names)) + r")\b") if names else None
+    for sentence in filter(None, SENTENCE_RE.split(middle.strip())):
+        s = norm(sentence)
+        if any(c in s for c in comp):
+            continue
+        rest = s
+        for a in aryan:
+            rest = rest.replace(a, " ")
+        hit = (name_re.search(rest) if name_re else None) or COMPANY_PRONOUN_RE.search(rest)
+        if hit:
+            out.append(Violation("unquoted_company_claim", f"{sentence!r} says something about the company "
+                                 f"({hit.group(0)!r}) without a company_claims quote from COMPANY CONTEXT"))
+    return out
+
+
+def _first_person_violations(facts, middle, aryan_claims):
+    """(b) A first-person sentence (I / my / me) must restate a fact it cites: at least FACT_OVERLAP of its
+    content words appear in one cited fact."""
+    out = []
+    cited = {}
+    for c in aryan_claims:
+        m = FACT_ID_RE.match(str(c.get("fact_id", "")).strip())
+        if m and 1 <= int(m.group(1)) <= len(facts):
+            cited[norm(c.get("text"))] = facts[int(m.group(1)) - 1]
+    for sentence in filter(None, SENTENCE_RE.split(middle.strip())):
+        if not FIRST_PERSON_WORD_RE.search(sentence):
+            continue
+        s = norm(sentence)
+        mine = [f for t, f in cited.items() if t and t in s]
+        best = max((fact_overlap(sentence, f) for f in mine), default=0.0)
+        if best < FACT_OVERLAP:
+            out.append(Violation("first_person_not_in_fact",
+                                 f"{sentence!r}: " + (f"only {best:.0%} of its words are in the fact it cites "
+                                                      f"(need {FACT_OVERLAP:.0%}); restate the fact, add nothing"
+                                                      if mine else "a first-person sentence must restate a cited fact")))
+    return out
+
+
 def _vc_shape(aryan_claims, company_claims):
     """VC / talent network: one quoted sentence on the fund's focus + one sentence on one fact."""
     out = []
@@ -224,6 +289,8 @@ def grounding_checks(facts, company_context, middle, aryan_claims, company_claim
         if FIRST_PERSON_RE.search(sentence) or EXPERIENCE_RE.search(sentence):
             out.append(Violation("uncited_first_person_claim", repr(sentence)))
     out += _reason_violations(middle, aryan_claims, company_claims, company)
+    out += _company_sentence_violations(middle, aryan_claims, company_claims, company)
+    out += _first_person_violations(facts, middle, aryan_claims)
     if kind == "vc":
         out += _vc_shape(aryan_claims, company_claims)
     return out

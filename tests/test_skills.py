@@ -211,33 +211,32 @@ def test_rename_may_name_tools_only_if_they_are_candidates(rcfg):
     assert rules(v) == ["rename_adds_skill"] and "QLoRA" in str(v[0])
 
 
-def test_one_to_three_lines_and_jd_matches_come_first(rcfg):
-    (v, _), bank, cands = check(rcfg, [item("Python", "Languages"), item("vLLM", "Machine Learning")])
-    assert [x.rule for x in v] == ["missing_infra_line"]   # the JD deploys on Kubernetes: needs an infra line
-    (v, _), bank, cands = check(rcfg, [item("Python", "Languages"), item("Docker", "Generative AI")])
-    assert v == []                                         # a category may now be dropped (1-3 lines)
-    sel = T.complete(bank, T.normalize(good_output(skills=[item("Python", "Languages")])), rcfg, cands, JD)
-    assert list(sel["skills"]) == ["Languages"]
-    four = SK.resolve(bank, cands, [item("Python", "A"), item("vLLM", "B"), item("Docker", "C"),
-                                    item("PyTorch", "D")], labels=["A", "B", "C", "D"])[0]
-    assert rules(four) == ["too_many_skill_lines"]
-    assert rules(SK.resolve(bank, cands, [item("Python", "Tools")])[0]) == ["unknown_skill_category"]
-    skills = [item("Docker", "Generative AI"), item("Pinecone", "Generative AI", "evidence"),
-              item("Python", "Languages"), item("PyTorch", "Machine Learning"), item("vLLM", "Machine Learning")]
-    jd = JD + " We use Pinecone."
+def test_code_decides_labels_and_lines_and_jd_matches_come_first(rcfg):
+    (v, sec), bank, cands = check(rcfg, [item("Python", "Languages"), item("vLLM", "Machine Learning")])
+    assert v == []                                     # no layout failure is ever sent back to the LLM
+    sel = T.complete(bank, T.normalize(good_output(skills=[item("Python", "Generative AI")])), rcfg, cands,
+                     "Research on retrieval.")
+    assert list(sel["skills"]) == ["Languages"]        # the LLM's category is ignored: code picks the label
+    v, sec = SK.resolve(bank, cands, [item("Python", "?"), item("vLLM", "?"), item("Docker", "?"),
+                                      item("PyTorch", "?")], labels=["A", "B", "C", "D"],
+                        label_cfg={"A": ["language"], "B": ["framework"], "C": ["data_infra"], "D": ["ml_method"]},
+                        job_text="Python research")
+    assert v == [] and len(sec) <= SK.MAX_LINES and "A" in sec      # the line the job names is kept
+    skills = [item("Docker", "x"), item("Pinecone", "x", "evidence"), item("Python", "x"), item("PyTorch", "x"),
+              item("vLLM", "x")]
+    jd = "Research on retrieval. We use Pinecone."
     sel = T.complete(bank, T.normalize(good_output(skills=skills)), rcfg, cands, jd)
     assert SK.lines(bank, sel["skills"]) == {"Languages": ["Python"], "Machine Learning": ["PyTorch", "vLLM"],
                                              "Generative AI": ["Pinecone", "Docker"]}
 
 
-def test_prompt_lists_candidates_with_evidence_and_line_budgets(rcfg):
+def test_prompt_lists_candidates_but_leaves_layout_to_code(rcfg):
     bank, kept, _ = evidence()
-    _, user = T.tailor_prompt(rcfg, bank, {"company": "Acme", "title": None}, JD, cands=SK.candidates(bank, kept))
+    system, user = T.tailor_prompt(rcfg, bank, {"company": "Acme", "title": None}, JD, cands=SK.candidates(bank, kept))
     block = user.split("CANDIDATE SKILLS")[1]
-    assert "- Pinecone  [source: evidence]  evidence: edumate-b1" in block
-    assert "at most about 31 characters" in block and "  Languages: Python, Go" in block
-    assert "  Machine Learning: ml_method, framework" in block            # the configured mapping
-    assert "- Go " not in block
+    assert "- Pinecone  [source: evidence]  evidence: edumate-b1" in block and "- Go " not in block
+    assert "LABELS" not in block and "ORIGINAL LINES" not in block
+    assert "Code decides the lines" in system and "category" not in str(T.TAILOR_SCHEMA["properties"]["skills"])
 
 
 # ---- layout: a wrapping skills line drops skills before bullets ---------------------------------
@@ -288,12 +287,17 @@ def test_skill_line_wraps_reads_the_pdf(tmp_path):
     assert G.skill_line_wraps(pdf, {"Languages": short, "Machine Learning": long}) == ["Machine Learning"]
 
 
-def test_a_line_far_longer_than_the_original_goes_back_to_the_llm(rcfg):
+def test_a_line_too_long_for_one_line_is_trimmed_by_code_not_sent_back(rcfg):
     bank, kept, _ = evidence()
-    many = BASE + [item(n, "Machine Learning", "evidence") for n in ("QLoRA", "PPO")] + \
-        [item("PyTorch", "Machine Learning")]
-    (v, _), _, _ = check(rcfg, many, bank, kept)
-    assert rules(v) == ["skills_line_too_long"] and "Machine Learning" in str(v[0])
+    many = BASE + [item(n, "x", "evidence") for n in ("QLoRA", "PPO")] + [item("PyTorch", "x")]
+    (v, _), _, cands = check(rcfg, many, bank, kept)
+    assert v == []
+    notes = []
+    _, sec = SK.resolve(bank, cands, many, job_text=JD, labels=SK.allowed_labels(bank),
+                        label_cfg=rcfg["resume"]["skill_label_types"], notes=notes)
+    budget = max(SK.line_budgets(bank).values())
+    assert all(len(SK.line_text(c, [e["name"] for e in es])) <= SK.LINE_SLACK * budget for c, es in sec.items())
+    assert any("fits on one line" in n for n in notes)
 
 
 def test_left_edge_may_follow_content_only_to_an_original_line_start():
@@ -311,7 +315,7 @@ def test_left_edge_may_follow_content_only_to_an_original_line_start():
 
 # ---- skill types and labels (default mapping) ------------------------------------------------------
 
-def test_default_label_types_reject_skills_under_the_wrong_label():
+def test_default_label_types_put_each_skill_on_a_line_that_takes_its_type():
     bank = make_bank()
     bank["skills"] += [{"name": "PostgreSQL", "category": "Languages", "level": "proficient"},
                        {"name": "Reinforcement Learning", "category": "Machine Learning", "level": "proficient"},
@@ -319,18 +323,16 @@ def test_default_label_types_reject_skills_under_the_wrong_label():
     _, kept, _ = evidence(bank)
     cands = SK.candidates(bank, kept)
     labels = SK.allowed_labels(bank) + ["Cloud & Infra"]
-    bad = [item("PostgreSQL", "Languages"), item("Pinecone", "Machine Learning", "evidence"),
-           item("Docker", "Generative AI")]
-    v, _ = SK.resolve(bank, cands, bad, labels=labels)
-    assert [x.rule for x in v] == ["skill_wrong_label"] * 3
-    assert "'PostgreSQL' is a data/infra skill; 'Languages' holds language" in str(v[0])
-    good = [item("Python", "Languages"), item("Reinforcement Learning", "Machine Learning"),
-            item("LangChain", "Generative AI")]
-    v, sec = SK.resolve(bank, cands, good, labels=labels)
+    v, sec = SK.resolve(bank, cands, [item("PostgreSQL", "Languages"), item("Pinecone", "Machine Learning", "evidence"),
+                                      item("Docker", "Generative AI")], labels=labels)
+    assert v == []                                       # no wrong label is possible: code picks it
+    for lab, es in sec.items():
+        for e in es:
+            c = SK.find(cands, e["name"])
+            assert SK.label_accepts(lab, c.type, c.llm, name=c.name), (lab, e["name"])
+    v, sec = SK.resolve(bank, cands, [item("Python", "x"), item("Reinforcement Learning", "x"),
+                                      item("LangChain", "x")], labels=labels)
     assert v == [] and list(sec) == ["Languages", "Machine Learning", "Generative AI"]
-    v, sec = SK.resolve(bank, cands, [item("PostgreSQL", "Cloud & Infra"), item("Docker", "Cloud & Infra"),
-                                      item("Pinecone", "Cloud & Infra", "evidence")], labels=labels)
-    assert v == []
     assert SK.label_accepts("Generative AI", "framework", True) and not SK.label_accepts("Generative AI", "framework", False)
     assert SK.label_accepts("Systems & Tools", "tool", False) and SK.label_accepts("Libraries/Frameworks", "framework", False)
 
@@ -351,22 +353,19 @@ def test_every_skill_gets_a_type_and_guesses_are_flagged(tmp_path):
     assert B.check(B.load(tmp_path / "bank.yaml")) == []
 
 
-def test_deployment_focused_jobs_need_a_cloud_infra_line(rcfg):
+def test_deployment_focused_jobs_get_a_cloud_infra_line_from_code(rcfg):
     rcfg["resume"]["skill_label_types"] = {}
     bank = make_bank()
     bank["skills"].append({"name": "AWS", "category": "Generative AI", "level": "proficient"})
-    bank["skills_categories"] = None
     _, kept, _ = evidence(bank)
     cands = SK.candidates(bank, kept)
-    no_infra = [item("Python", "Languages"), item("vLLM", "Generative AI")]
-    jd = "We deploy production AI systems for enterprises."
+    no_infra = [item("Python", "x"), item("vLLM", "x"), item("PyTorch", "x")]
     rcfg["resume"]["skill_labels"] = ["Cloud & Infra"]
+    jd = "We deploy production AI systems for enterprises."
     v, _ = T.selection_checks(rcfg, bank, T.normalize(good_output(skills=no_infra)), jd, cands)
-    assert "missing_infra_line" in [x.rule for x in v]
-    detail = next(str(x) for x in v if x.rule == "missing_infra_line")
-    assert "add a 'Cloud & Infra' line" in detail and "AWS" in detail
-    with_infra = no_infra + [item("AWS", "Cloud & Infra"), item("Docker", "Cloud & Infra")]
-    v, _ = T.selection_checks(rcfg, bank, T.normalize(good_output(skills=with_infra)), jd, cands)
-    assert "missing_infra_line" not in [x.rule for x in v]
-    v, _ = T.selection_checks(rcfg, bank, T.normalize(good_output(skills=no_infra)), "Research on LLM reasoning.", cands)
-    assert "missing_infra_line" not in [x.rule for x in v]
+    assert v == []                                        # never a failure the LLM must fix
+    sel = T.complete(bank, T.normalize(good_output(skills=no_infra)), rcfg, cands, jd)
+    assert "Cloud & Infra" in sel["skills"] and len(sel["skills"]) <= SK.MAX_LINES
+    assert {"AWS", "Docker"} <= {e["name"] for e in sel["skills"]["Cloud & Infra"]}
+    sel = T.complete(bank, T.normalize(good_output(skills=no_infra)), rcfg, cands, "Research on LLM reasoning.")
+    assert "Cloud & Infra" not in sel["skills"]

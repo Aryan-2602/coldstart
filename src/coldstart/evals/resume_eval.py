@@ -105,6 +105,7 @@ def run(cfg, full_bank, bank, llm_factory, fit=None, runs=3, cands=None, fixture
             r = T.tailor_lead(cfg, bank, lead, src, model, sleep=sleep, cands=cands)
             final = r.final
             row = {"jd": jd["id"], "run": k + 1, "attempts": len(r.attempts), "status": final.status,
+                   "unmeasured": final.status == "error",
                    "grounded": bool(final.verdict) and not final.verdict.selection,
                    "approved": r.approved, "codes": sorted({str(v).split(":")[0] for v in final.violations}),
                    "gaps": (final.gaps or {}).get("missing", []) if final.gaps else []}
@@ -128,6 +129,8 @@ def run(cfg, full_bank, bank, llm_factory, fit=None, runs=3, cands=None, fixture
 
 
 def summarize(rows, runs):
+    all_rows = rows
+    rows = [r for r in rows if not r.get("unmeasured")]
     n = len(rows)
     by_jd = {}
     for r in rows:
@@ -135,7 +138,7 @@ def summarize(rows, runs):
     fitted = [r for r in rows if r.get("pages") is not None]
     same = [k for k, rs in by_jd.items() if len({r.get("selection") for r in rs}) == 1 and rs[0].get("selection")]
     from collections import Counter
-    res = {"jds": len(by_jd), "runs": runs, "n": n,
+    res = {"jds": len({r["jd"] for r in all_rows}), "runs": runs, "n": n, "not_measured": len(all_rows) - n,
            "grounding_pass": C.rate(sum(r["grounded"] for r in rows), n),
            "approved": C.rate(sum(r["approved"] for r in rows), n),
            "one_page": C.rate(sum(r["pages"] == 1 for r in fitted), len(fitted)),
@@ -148,15 +151,15 @@ def summarize(rows, runs):
            "contradictions_on_page": sum(len(r.get("contradictions") or []) for r in rows),
            "violation_codes": dict(Counter(c for r in rows for c in r["codes"]).most_common(10)),
            "gaps": dict(Counter(g for r in rows for g in r["gaps"]).most_common(10)),
-           "rows": [{k: v for k, v in r.items() if k != "selection"} for r in rows]}
+           "rows": [{k: v for k, v in r.items() if k != "selection"} for r in all_rows]}
     res["md"] = markdown(res)
     return res
 
 
 def markdown(res, note=""):
     f = res["fill"]
-    lines = [f"## Resume ({res['jds']} synthetic job descriptions x {res['runs']} runs = {res['n']} tailorings)", "",
-             note, "",
+    lines = [f"## Resume ({res['jds']} synthetic job descriptions x {res['runs']} runs)", "", note, "",
+             C.not_measured_note(res.get("not_measured", 0), res["n"] + res.get("not_measured", 0)),
              f"- grounding pass rate (deterministic selection critic, final attempt): **{C.pct(res['grounding_pass'])}**",
              f"- approved (critic + meaning judge): **{C.pct(res['approved'])}**",
              f"- 1-page rate: **{C.pct(res['one_page'])}** ({f['estimate'] or 'no page fitted'})",

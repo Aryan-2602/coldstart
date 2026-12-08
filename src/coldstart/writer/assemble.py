@@ -60,10 +60,12 @@ def cited_facts(cfg, aryan_claims):
 def link_choice(cfg, lead, aryan_claims=()):
     """The link line is decided by code, never by the writer, first match wins:
       1. recipient is a VC or non-technical recruiter          -> general (portfolio)
-      2. a cited fact is the NLP project (Clausewise), or the
-         company context / recipient title mentions NLP, fine-tuning, legal or document AI -> nlp
+      2. a cited fact is the NLP project (Clausewise)         -> nlp
       3. a cited fact is the inference project (Inferno)       -> default
-      4. otherwise (cited fact is neither project, or none)    -> general
+      4. no cited project, and the company context / recipient title mentions NLP, fine-tuning, legal or
+         document AI                                           -> nlp
+      5. otherwise                                             -> general
+    A cited project always gets its own link: the link line can never point at another project.
     Projects are matched by name (first_email.link_projects), not by fact number, so reordering
     the facts list can't silently change the link."""
     if lead["recipient_kind"] in ("vc", "nontech_recruiter"):
@@ -73,10 +75,12 @@ def link_choice(cfg, lead, aryan_claims=()):
 
     def cites(choice):
         return any(f.lower().startswith(p.lower()) for f in cited for p in projects.get(choice, []))
-    if cites("nlp") or NLP_TAGS.search(f"{lead['company_context'] or ''} {lead['title'] or ''}"):
+    if cites("nlp"):
         return "nlp"
     if cites("default"):
         return "default"
+    if NLP_TAGS.search(f"{lead['company_context'] or ''} {lead['title'] or ''}"):
+        return "nlp"
     return "general"
 
 

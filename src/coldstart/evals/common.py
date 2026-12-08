@@ -35,6 +35,14 @@ def leads(fixtures=None):
     return out
 
 
+def not_measured_note(k, n):
+    """A line for runs the API never answered (quota, outage): they are left out of every rate."""
+    if not k:
+        return ""
+    head = "**INVALID: most runs were not measured.** " if k * 2 > n else ""
+    return f"{head}{k} of {n} runs not measured (the LLM API was unavailable, e.g. quota); left out of the rates."
+
+
 def mean(xs):
     xs = [x for x in xs if x is not None]
     return round(statistics.fmean(xs), 4) if xs else None

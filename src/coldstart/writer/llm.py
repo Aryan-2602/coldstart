@@ -151,6 +151,12 @@ def from_config(cfg, *, temperature=None, seed=None):
                      model_env=c["model_env"], key_env=c["key_env"], seed=seed)
 
 
+def writer_from_config(cfg):
+    """The first-email writer (and its judge): temperature 0 and the tailoring seed, so one lead gets the
+    same email and the same verdict run after run. llm.temperature no longer applies to the writer."""
+    return from_config(cfg, temperature=0.0, seed=cfg.get("resume", {}).get("llm_seed"))
+
+
 def fallback_from_config(cfg, *, temperature=None, seed=None):
     """The GEMINI_FALLBACK_MODEL model (same key), or None when it isn't set."""
     c = cfg["llm"]

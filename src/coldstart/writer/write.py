@@ -62,8 +62,12 @@ Hard rules:
     text "Distyl delivers production AI systems in weeks or months",
     source_quote "It delivers production AI systems in weeks or months"
 - If unsure, leave it out. Shorter and true beats longer and vague.
-- Style: no em dashes, no exclamation marks, none of the banned phrases. At most one number in the middle,
-  and only a number that appears in a fact you cite. Model names like "INT8" or "Qwen2.5" count as numbers.
+- Style: no em dashes, no exclamation marks, none of the banned phrases.
+- Use at most ONE number in the middle, counting digits in names, and only a number from a fact you cite.
+  Every run of digits counts: "INT8" is one number, "Qwen2.5" is one, "7B" is one, "3x" is one.
+    BAD (two numbers): "I built Turbine with INT8 quantization, 3x throughput over a naive baseline."
+    GOOD (one number): "I built Turbine, an inference server with 3x throughput over a naive baseline."
+  If the fact you cite has several numbers, keep the most relevant one and drop the others.
 - Subject: at most 9 words, names the company (or a role from the recipient's title or the context), never
   generic like "AI engineering role" or "MS Data Science student ...".
   Example: "USC MS Data Science, ML engineer, interested in <Company>"."""

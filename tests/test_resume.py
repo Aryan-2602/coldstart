@@ -294,10 +294,13 @@ def test_keywords_not_in_the_job_text_are_ignored(rcfg):
     assert gaps["keywords"] == ["Python"] and gaps["not_in_job_text"] == ["Rust"] and gaps["missing"] == []
 
 
-def test_every_role_needs_a_bullet_and_projects_are_bounded(rcfg):
+def test_code_gives_every_role_a_bullet_and_projects_are_bounded(rcfg):
     out = good_output(projects=["inferno"])
     out["bullets"] = [b for b in out["bullets"] if b["section_id"] != "convexia"]
-    assert rules(rcfg, out) == ["project_count", "role_without_bullets"]
+    assert rules(rcfg, out) == ["project_count"]              # a role without bullets is not the LLM's to fix
+    out["scores"] = [{"id": "convexia-b2", "score": 0.9}]
+    sel = T.complete(make_bank(), T.normalize(out), rcfg)
+    assert [b["bank_id"] for b in sel["bullets"]["convexia"]] == ["convexia-b2"]   # its best-scored bullet
 
 
 def test_tailor_loop_feeds_violations_back_then_passes(rcfg):

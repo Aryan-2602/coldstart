@@ -40,7 +40,10 @@ def test_critic_eval_offline_every_good_middle_passes_and_deterministic_failures
     by = res["by_type"]
     for lab in ("number_swap", "banned_phrase", "invented_reason"):
         assert by[lab]["recall"]["rate"] == 1.0, lab
-    assert by["wrong_link"]["recall"]["k"] == 0          # only an LLM judge can see these: offline, none caught
+    # deterministic honesty: grounding alone (offline judge always passes) meets the targets
+    assert by["unquoted_company_claim"]["by_deterministic_checks"]["rate"] >= 0.9
+    assert by["invented_experience"]["by_deterministic_checks"]["rate"] >= 0.75
+    assert "wrong_link" not in by and res["link"]["disagreements"] == []
     assert "| hard_part |" in res["md"]
 
 
@@ -140,3 +143,34 @@ def test_eval_cli_offline(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(C, "RESULTS", tmp_path)
     assert cli.main(["--db", str(tmp_path / "c.db"), "eval", "replies", "--offline", "--runs", "1"]) == 0
     assert "wrote" in capsys.readouterr().out and list(tmp_path.glob("*.md"))
+
+
+def test_link_check_finds_a_link_that_disagrees_with_the_cited_project(cfg, monkeypatch):
+    assert critic_eval.link_disagreements(cfg)["disagreements"] == []          # the real assembler: never
+    from coldstart.writer import assemble as A
+    monkeypatch.setattr(A, "link_choice", lambda cfg, lead, claims=(): "nlp")   # an assembler that ignores the fact
+    bad = critic_eval.link_disagreements(cfg)["disagreements"]
+    assert bad and all("cites default, links nlp" in b for b in bad)
+
+
+def test_writer_runs_at_temperature_0_with_the_seed(monkeypatch):
+    from coldstart import config
+    from coldstart.writer import llm
+    monkeypatch.setenv("GEMINI_MODEL", "m")
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    w = llm.writer_from_config(config.merge({"llm": {"temperature": 0.4}}))
+    assert w.temperature == 0.0 and w.seed == 7
+    from coldstart.writer import write
+    assert "Use at most ONE number in the middle, counting digits in names" in write.WRITER_SYSTEM
+
+
+def test_runs_the_api_never_answered_are_not_measured_not_failures():
+    ok = {"lead": "L01", "run": 1, "unmeasured": False, "first_pass": True, "final_pass": True, "attempts": 1,
+          "status": "approved", "scores": {"honesty": 5}, "words": 60, "codes": []}
+    down = {**ok, "run": 2, "unmeasured": True, "first_pass": False, "final_pass": False, "status": "error",
+            "codes": ["writer_unavailable"]}
+    res = writer_eval.summarize([ok, down, {**down, "run": 3}], 3)
+    assert res["final_pass"] == {"rate": 1.0, "k": 1, "n": 1} and res["not_measured"] == 2
+    assert "INVALID: most runs were not measured" in res["md"]
+    res = replies_eval.run(lambda text: None, **QUIET)          # the classifier's API is down
+    assert res["not_measured"] == 13 and res["accuracy"]["n"] == 8   # header-rule labels still measured
