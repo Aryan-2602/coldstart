@@ -392,7 +392,18 @@ no copy, edit or export), and the sourcing eval reads `evals/fixtures/sourcing_l
 | replies | accuracy of reply / auto_reply / bounce / interview / rejection |
 
 <!-- EVAL-HEADLINE -->
-Latest headline numbers: run `coldstart eval all --runs 3`.
+Latest (2026-12-07, real LLM, 3 runs; full report in `evals/results/2026-12-07.md`):
+
+| suite | headline |
+|---|---|
+| critic | recall 100% (28/28), precision 76% (28/37): the judge rejected 9 of 14 good middles (honesty / unsupported) |
+| writer | first-attempt pass 37% (11/30), final 63% (19/30); 5 of the 11 failures were API unavailability |
+| resume | grounding 60% (9/15), 1 page 100% (9/9), fill 100%, identical selection 5/5 JDs, 0 contradictions |
+| sourcing | skipped (no `sourcing_labels.csv` yet) |
+| replies | 100% (21/21) |
+
+Reproduce: `coldstart eval all --runs 3` (needs `GEMINI_API_KEY`; the resume page fill needs a passing
+`resume render-base`).
 <!-- /EVAL-HEADLINE -->
 
 ## Follow-ups (component 4)

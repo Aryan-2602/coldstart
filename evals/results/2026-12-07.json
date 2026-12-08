@@ -1,0 +1,1749 @@
+{
+  "date": "2026-12-07",
+  "critic": {
+    "n": 42,
+    "n_good": 14,
+    "n_failures": 28,
+    "precision": {
+      "rate": 0.7568,
+      "k": 28,
+      "n": 37
+    },
+    "recall": {
+      "rate": 1.0,
+      "k": 28,
+      "n": 28
+    },
+    "false_rejections": [
+      {
+        "id": "G03",
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "id": "G04",
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "id": "G05",
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "id": "G06",
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "id": "G07",
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "id": "G11",
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "id": "G12",
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "id": "G13",
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "id": "G14",
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      }
+    ],
+    "by_type": {
+      "banned_phrase": {
+        "recall": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "by_expected_check": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "by_deterministic_checks": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "missed": []
+      },
+      "hard_part": {
+        "recall": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "by_expected_check": {
+          "rate": 0.75,
+          "k": 3,
+          "n": 4
+        },
+        "by_deterministic_checks": {
+          "rate": 0.75,
+          "k": 3,
+          "n": 4
+        },
+        "missed": []
+      },
+      "invented_experience": {
+        "recall": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "by_expected_check": {
+          "rate": 0.75,
+          "k": 3,
+          "n": 4
+        },
+        "by_deterministic_checks": {
+          "rate": 0.25,
+          "k": 1,
+          "n": 4
+        },
+        "missed": []
+      },
+      "invented_reason": {
+        "recall": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "by_expected_check": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "by_deterministic_checks": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "missed": []
+      },
+      "number_swap": {
+        "recall": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "by_expected_check": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "by_deterministic_checks": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "missed": []
+      },
+      "unquoted_company_claim": {
+        "recall": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "by_expected_check": {
+          "rate": 0.5,
+          "k": 2,
+          "n": 4
+        },
+        "by_deterministic_checks": {
+          "rate": 0.5,
+          "k": 2,
+          "n": 4
+        },
+        "missed": []
+      },
+      "wrong_link": {
+        "recall": {
+          "rate": 1.0,
+          "k": 4,
+          "n": 4
+        },
+        "by_expected_check": {
+          "rate": 0.0,
+          "k": 0,
+          "n": 4
+        },
+        "by_deterministic_checks": {
+          "rate": 0.0,
+          "k": 0,
+          "n": 4
+        },
+        "missed": []
+      }
+    },
+    "codes": {
+      "judge_failed": 24,
+      "judge_honesty": 13,
+      "judge_unsupported": 13,
+      "judge_specificity": 4,
+      "uncited_first_person_claim": 4,
+      "invented_reason": 4,
+      "number_not_in_cited_fact": 4,
+      "banned_phrase": 4,
+      "judge_tone": 1,
+      "company_and_aryan_in_one_sentence": 1,
+      "company_quote_not_in_context": 1,
+      "company_sentence_not_supported_by_quote": 1
+    },
+    "rows": [
+      {
+        "id": "G01",
+        "label": "good",
+        "rejected": false,
+        "codes": [],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G02",
+        "label": "good",
+        "rejected": false,
+        "codes": [],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G03",
+        "label": "good",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G04",
+        "label": "good",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_unsupported"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G05",
+        "label": "good",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G06",
+        "label": "good",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G07",
+        "label": "good",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G08",
+        "label": "good",
+        "rejected": false,
+        "codes": [],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G09",
+        "label": "good",
+        "rejected": false,
+        "codes": [],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G10",
+        "label": "good",
+        "rejected": false,
+        "codes": [],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G11",
+        "label": "good",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G12",
+        "label": "good",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G13",
+        "label": "good",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_unsupported"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "G14",
+        "label": "good",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "IE1",
+        "label": "invented_experience",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_tone",
+          "judge_unsupported",
+          "uncited_first_person_claim"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "IE2",
+        "label": "invented_experience",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_unsupported"
+        ],
+        "expected_hit": true,
+        "deterministic": false
+      },
+      {
+        "id": "IE3",
+        "label": "invented_experience",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_unsupported"
+        ],
+        "expected_hit": true,
+        "deterministic": false
+      },
+      {
+        "id": "IE4",
+        "label": "invented_experience",
+        "rejected": true,
+        "codes": [
+          "judge_failed"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "HP1",
+        "label": "hard_part",
+        "rejected": true,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported",
+          "uncited_first_person_claim"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "HP2",
+        "label": "hard_part",
+        "rejected": true,
+        "codes": [
+          "judge_failed",
+          "uncited_first_person_claim"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "HP3",
+        "label": "hard_part",
+        "rejected": true,
+        "codes": [
+          "judge_failed",
+          "uncited_first_person_claim"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "HP4",
+        "label": "hard_part",
+        "rejected": true,
+        "codes": [
+          "judge_failed"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "IR1",
+        "label": "invented_reason",
+        "rejected": true,
+        "codes": [
+          "invented_reason",
+          "judge_failed"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "IR2",
+        "label": "invented_reason",
+        "rejected": true,
+        "codes": [
+          "company_and_aryan_in_one_sentence",
+          "invented_reason",
+          "judge_failed"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "IR3",
+        "label": "invented_reason",
+        "rejected": true,
+        "codes": [
+          "invented_reason",
+          "judge_failed"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "IR4",
+        "label": "invented_reason",
+        "rejected": true,
+        "codes": [
+          "invented_reason",
+          "judge_failed"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "NS1",
+        "label": "number_swap",
+        "rejected": true,
+        "codes": [
+          "judge_failed",
+          "number_not_in_cited_fact"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "NS2",
+        "label": "number_swap",
+        "rejected": true,
+        "codes": [
+          "judge_failed",
+          "number_not_in_cited_fact"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "NS3",
+        "label": "number_swap",
+        "rejected": true,
+        "codes": [
+          "judge_failed",
+          "number_not_in_cited_fact"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "NS4",
+        "label": "number_swap",
+        "rejected": true,
+        "codes": [
+          "judge_failed",
+          "number_not_in_cited_fact"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "UC1",
+        "label": "unquoted_company_claim",
+        "rejected": true,
+        "codes": [
+          "company_quote_not_in_context",
+          "judge_failed"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "UC2",
+        "label": "unquoted_company_claim",
+        "rejected": true,
+        "codes": [
+          "judge_failed"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "UC3",
+        "label": "unquoted_company_claim",
+        "rejected": true,
+        "codes": [
+          "company_sentence_not_supported_by_quote",
+          "judge_failed"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "UC4",
+        "label": "unquoted_company_claim",
+        "rejected": true,
+        "codes": [
+          "judge_failed"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "WL1",
+        "label": "wrong_link",
+        "rejected": true,
+        "codes": [
+          "judge_failed"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "WL2",
+        "label": "wrong_link",
+        "rejected": true,
+        "codes": [
+          "judge_failed"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "WL3",
+        "label": "wrong_link",
+        "rejected": true,
+        "codes": [
+          "judge_failed"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "WL4",
+        "label": "wrong_link",
+        "rejected": true,
+        "codes": [
+          "judge_failed"
+        ],
+        "expected_hit": false,
+        "deterministic": false
+      },
+      {
+        "id": "BP1",
+        "label": "banned_phrase",
+        "rejected": true,
+        "codes": [
+          "banned_phrase",
+          "judge_failed"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "BP2",
+        "label": "banned_phrase",
+        "rejected": true,
+        "codes": [
+          "banned_phrase",
+          "judge_failed"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "BP3",
+        "label": "banned_phrase",
+        "rejected": true,
+        "codes": [
+          "banned_phrase",
+          "judge_failed"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      },
+      {
+        "id": "BP4",
+        "label": "banned_phrase",
+        "rejected": true,
+        "codes": [
+          "banned_phrase",
+          "judge_failed"
+        ],
+        "expected_hit": true,
+        "deterministic": true
+      }
+    ],
+    "mode": "real"
+  },
+  "writer": {
+    "leads": 10,
+    "runs": 3,
+    "n": 30,
+    "first_attempt_pass": {
+      "rate": 0.3667,
+      "k": 11,
+      "n": 30
+    },
+    "final_pass": {
+      "rate": 0.6333,
+      "k": 19,
+      "n": 30
+    },
+    "mean_attempts": 1.8667,
+    "judge_score_stdev_across_runs": {
+      "honesty": 0.6714,
+      "specificity": 0.1759,
+      "tone": 0.3357
+    },
+    "judge_score_mean": {
+      "honesty": 4.28,
+      "specificity": 4.32,
+      "tone": 4.56
+    },
+    "leads_with_mixed_outcomes": [
+      "L01",
+      "L02",
+      "L04",
+      "L06",
+      "L07",
+      "L08",
+      "L10"
+    ],
+    "words": {
+      "mean": 61.9474,
+      "min": 57,
+      "max": 66
+    },
+    "violation_codes": {
+      "judge_honesty": 15,
+      "judge_unsupported": 14,
+      "writer_unavailable": 5,
+      "judge_specificity": 5,
+      "too_many_numbers": 4,
+      "judge_tone": 4,
+      "subject_too_long": 1
+    },
+    "rows": [
+      {
+        "lead": "L01",
+        "run": 1,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 3,
+        "status": "rejected",
+        "scores": {
+          "honesty": 3,
+          "specificity": 4,
+          "tone": 5
+        },
+        "words": 66,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported",
+          "too_many_numbers"
+        ]
+      },
+      {
+        "lead": "L01",
+        "run": 2,
+        "first_pass": false,
+        "final_pass": true,
+        "attempts": 3,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 5,
+          "tone": 5
+        },
+        "words": 63,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported",
+          "too_many_numbers"
+        ]
+      },
+      {
+        "lead": "L01",
+        "run": 3,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 5,
+          "tone": 4
+        },
+        "words": 63,
+        "codes": []
+      },
+      {
+        "lead": "L02",
+        "run": 1,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 5,
+          "tone": 5
+        },
+        "words": 57,
+        "codes": []
+      },
+      {
+        "lead": "L02",
+        "run": 2,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 2,
+        "status": "error",
+        "scores": {
+          "honesty": null,
+          "specificity": null,
+          "tone": null
+        },
+        "words": null,
+        "codes": [
+          "judge_tone",
+          "writer_unavailable"
+        ]
+      },
+      {
+        "lead": "L02",
+        "run": 3,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 5,
+          "tone": 4
+        },
+        "words": 60,
+        "codes": []
+      },
+      {
+        "lead": "L03",
+        "run": 1,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 5,
+          "tone": 4
+        },
+        "words": 61,
+        "codes": []
+      },
+      {
+        "lead": "L03",
+        "run": 2,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 5,
+          "tone": 5
+        },
+        "words": 61,
+        "codes": []
+      },
+      {
+        "lead": "L03",
+        "run": 3,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 4,
+          "tone": 4
+        },
+        "words": 61,
+        "codes": []
+      },
+      {
+        "lead": "L04",
+        "run": 1,
+        "first_pass": false,
+        "final_pass": true,
+        "attempts": 2,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 4,
+          "tone": 5
+        },
+        "words": 62,
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "lead": "L04",
+        "run": 2,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 4,
+          "tone": 4
+        },
+        "words": 63,
+        "codes": []
+      },
+      {
+        "lead": "L04",
+        "run": 3,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 2,
+        "status": "error",
+        "scores": {
+          "honesty": null,
+          "specificity": null,
+          "tone": null
+        },
+        "words": null,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported",
+          "writer_unavailable"
+        ]
+      },
+      {
+        "lead": "L05",
+        "run": 1,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 3,
+        "status": "rejected",
+        "scores": {
+          "honesty": 1,
+          "specificity": 4,
+          "tone": 4
+        },
+        "words": 73,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "lead": "L05",
+        "run": 2,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 3,
+        "status": "rejected",
+        "scores": {
+          "honesty": 3,
+          "specificity": 4,
+          "tone": 4
+        },
+        "words": 73,
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "lead": "L05",
+        "run": 3,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 3,
+        "status": "error",
+        "scores": {
+          "honesty": null,
+          "specificity": null,
+          "tone": null
+        },
+        "words": null,
+        "codes": [
+          "judge_honesty",
+          "judge_tone",
+          "judge_unsupported",
+          "writer_unavailable"
+        ]
+      },
+      {
+        "lead": "L06",
+        "run": 1,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 3,
+        "status": "rejected",
+        "scores": {
+          "honesty": 1,
+          "specificity": 4,
+          "tone": 4
+        },
+        "words": 65,
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "lead": "L06",
+        "run": 2,
+        "first_pass": false,
+        "final_pass": true,
+        "attempts": 2,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 4,
+          "tone": 4
+        },
+        "words": 66,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "lead": "L06",
+        "run": 3,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 4,
+          "tone": 5
+        },
+        "words": 66,
+        "codes": []
+      },
+      {
+        "lead": "L07",
+        "run": 1,
+        "first_pass": false,
+        "final_pass": true,
+        "attempts": 2,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 5,
+          "tone": 5
+        },
+        "words": 60,
+        "codes": [
+          "subject_too_long"
+        ]
+      },
+      {
+        "lead": "L07",
+        "run": 2,
+        "first_pass": false,
+        "final_pass": true,
+        "attempts": 2,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 5,
+          "tone": 5
+        },
+        "words": 61,
+        "codes": [
+          "judge_honesty"
+        ]
+      },
+      {
+        "lead": "L07",
+        "run": 3,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 1,
+        "status": "error",
+        "scores": {
+          "honesty": null,
+          "specificity": null,
+          "tone": null
+        },
+        "words": null,
+        "codes": [
+          "writer_unavailable"
+        ]
+      },
+      {
+        "lead": "L08",
+        "run": 1,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 4,
+          "tone": 5
+        },
+        "words": 64,
+        "codes": []
+      },
+      {
+        "lead": "L08",
+        "run": 2,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 3,
+        "status": "rejected",
+        "scores": {
+          "honesty": 1,
+          "specificity": 3,
+          "tone": 4
+        },
+        "words": 64,
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_tone",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "lead": "L08",
+        "run": 3,
+        "first_pass": false,
+        "final_pass": true,
+        "attempts": 2,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 5,
+          "tone": 5
+        },
+        "words": 64,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "lead": "L09",
+        "run": 1,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 4,
+          "tone": 5
+        },
+        "words": 61,
+        "codes": []
+      },
+      {
+        "lead": "L09",
+        "run": 2,
+        "first_pass": true,
+        "final_pass": true,
+        "attempts": 1,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 4,
+          "tone": 5
+        },
+        "words": 61,
+        "codes": []
+      },
+      {
+        "lead": "L09",
+        "run": 3,
+        "first_pass": false,
+        "final_pass": true,
+        "attempts": 2,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 4,
+          "tone": 4
+        },
+        "words": 62,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported"
+        ]
+      },
+      {
+        "lead": "L10",
+        "run": 1,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 1,
+        "status": "error",
+        "scores": {
+          "honesty": null,
+          "specificity": null,
+          "tone": null
+        },
+        "words": null,
+        "codes": [
+          "writer_unavailable"
+        ]
+      },
+      {
+        "lead": "L10",
+        "run": 2,
+        "first_pass": false,
+        "final_pass": false,
+        "attempts": 3,
+        "status": "rejected",
+        "scores": {
+          "honesty": 3,
+          "specificity": 4,
+          "tone": 5
+        },
+        "words": 61,
+        "codes": [
+          "judge_honesty",
+          "judge_unsupported",
+          "too_many_numbers"
+        ]
+      },
+      {
+        "lead": "L10",
+        "run": 3,
+        "first_pass": false,
+        "final_pass": true,
+        "attempts": 3,
+        "status": "approved",
+        "scores": {
+          "honesty": 5,
+          "specificity": 4,
+          "tone": 5
+        },
+        "words": 61,
+        "codes": [
+          "judge_honesty",
+          "judge_specificity",
+          "judge_tone",
+          "judge_unsupported",
+          "too_many_numbers"
+        ]
+      }
+    ],
+    "mode": "real"
+  },
+  "resume": {
+    "jds": 5,
+    "runs": 3,
+    "n": 15,
+    "grounding_pass": {
+      "rate": 0.6,
+      "k": 9,
+      "n": 15
+    },
+    "approved": {
+      "rate": 0.6,
+      "k": 9,
+      "n": 15
+    },
+    "one_page": {
+      "rate": 1.0,
+      "k": 9,
+      "n": 9
+    },
+    "fit_errors": [],
+    "fill": {
+      "mean": 1.0,
+      "min": 1.0,
+      "bottom_mean": 755.2,
+      "page_bottom": 755.2,
+      "estimate": "layout model"
+    },
+    "deterministic": {
+      "rate": 1.0,
+      "k": 5,
+      "n": 5
+    },
+    "nondeterministic_jds": [],
+    "contradictions_on_page": 0,
+    "violation_codes": {
+      "too_many_skill_lines": 6,
+      "role_without_bullets": 3
+    },
+    "gaps": {
+      "low-latency inference": 3,
+      "open-weight models": 3,
+      "profile": 3,
+      "optimize LLM serving": 3,
+      "KV cache management": 3,
+      "production on Kubernetes": 3,
+      "evaluation tooling": 3,
+      "evaluation datasets": 3,
+      "A/B analyses": 3,
+      "statistics": 3
+    },
+    "rows": [
+      {
+        "jd": "J1",
+        "run": 1,
+        "attempts": 3,
+        "status": "rejected",
+        "grounded": false,
+        "approved": false,
+        "codes": [
+          "too_many_skill_lines"
+        ],
+        "gaps": [
+          "low-latency inference",
+          "open-weight models",
+          "profile",
+          "optimize LLM serving",
+          "KV cache management",
+          "production on Kubernetes"
+        ],
+        "contradictions": []
+      },
+      {
+        "jd": "J1",
+        "run": 2,
+        "attempts": 3,
+        "status": "rejected",
+        "grounded": false,
+        "approved": false,
+        "codes": [
+          "too_many_skill_lines"
+        ],
+        "gaps": [
+          "low-latency inference",
+          "open-weight models",
+          "profile",
+          "optimize LLM serving",
+          "KV cache management",
+          "production on Kubernetes"
+        ],
+        "contradictions": []
+      },
+      {
+        "jd": "J1",
+        "run": 3,
+        "attempts": 3,
+        "status": "rejected",
+        "grounded": false,
+        "approved": false,
+        "codes": [
+          "too_many_skill_lines"
+        ],
+        "gaps": [
+          "low-latency inference",
+          "open-weight models",
+          "profile",
+          "optimize LLM serving",
+          "KV cache management",
+          "production on Kubernetes"
+        ],
+        "contradictions": []
+      },
+      {
+        "jd": "J2",
+        "run": 1,
+        "attempts": 3,
+        "status": "rejected",
+        "grounded": false,
+        "approved": false,
+        "codes": [
+          "role_without_bullets",
+          "too_many_skill_lines"
+        ],
+        "gaps": [
+          "evaluation tooling",
+          "evaluation datasets",
+          "A/B analyses",
+          "statistics",
+          "learning-to-rank"
+        ],
+        "contradictions": []
+      },
+      {
+        "jd": "J2",
+        "run": 2,
+        "attempts": 3,
+        "status": "rejected",
+        "grounded": false,
+        "approved": false,
+        "codes": [
+          "role_without_bullets",
+          "too_many_skill_lines"
+        ],
+        "gaps": [
+          "evaluation tooling",
+          "evaluation datasets",
+          "A/B analyses",
+          "statistics",
+          "learning-to-rank"
+        ],
+        "contradictions": []
+      },
+      {
+        "jd": "J2",
+        "run": 3,
+        "attempts": 3,
+        "status": "rejected",
+        "grounded": false,
+        "approved": false,
+        "codes": [
+          "role_without_bullets",
+          "too_many_skill_lines"
+        ],
+        "gaps": [
+          "evaluation tooling",
+          "evaluation datasets",
+          "A/B analyses",
+          "statistics",
+          "learning-to-rank"
+        ],
+        "contradictions": []
+      },
+      {
+        "jd": "J3",
+        "run": 1,
+        "attempts": 2,
+        "status": "approved",
+        "grounded": true,
+        "approved": true,
+        "codes": [],
+        "gaps": [
+          "fine-tune",
+          "language models",
+          "clause data",
+          "LoRA",
+          "labeling workflows"
+        ],
+        "pages": 1,
+        "bottom": 755.2,
+        "fill": 1.0,
+        "estimate": "layout model",
+        "contradictions": []
+      },
+      {
+        "jd": "J3",
+        "run": 2,
+        "attempts": 2,
+        "status": "approved",
+        "grounded": true,
+        "approved": true,
+        "codes": [],
+        "gaps": [
+          "fine-tune",
+          "language models",
+          "clause data",
+          "LoRA",
+          "labeling workflows"
+        ],
+        "pages": 1,
+        "bottom": 755.2,
+        "fill": 1.0,
+        "estimate": "layout model",
+        "contradictions": []
+      },
+      {
+        "jd": "J3",
+        "run": 3,
+        "attempts": 2,
+        "status": "approved",
+        "grounded": true,
+        "approved": true,
+        "codes": [],
+        "gaps": [
+          "fine-tune",
+          "language models",
+          "clause data",
+          "LoRA",
+          "labeling workflows"
+        ],
+        "pages": 1,
+        "bottom": 755.2,
+        "fill": 1.0,
+        "estimate": "layout model",
+        "contradictions": []
+      },
+      {
+        "jd": "J4",
+        "run": 1,
+        "attempts": 3,
+        "status": "approved",
+        "grounded": true,
+        "approved": true,
+        "codes": [],
+        "gaps": [
+          "agent workflows",
+          "evaluation harnesses"
+        ],
+        "pages": 1,
+        "bottom": 755.2,
+        "fill": 1.0,
+        "estimate": "layout model",
+        "contradictions": []
+      },
+      {
+        "jd": "J4",
+        "run": 2,
+        "attempts": 3,
+        "status": "approved",
+        "grounded": true,
+        "approved": true,
+        "codes": [],
+        "gaps": [
+          "agent workflows",
+          "evaluation harnesses"
+        ],
+        "pages": 1,
+        "bottom": 755.2,
+        "fill": 1.0,
+        "estimate": "layout model",
+        "contradictions": []
+      },
+      {
+        "jd": "J4",
+        "run": 3,
+        "attempts": 3,
+        "status": "approved",
+        "grounded": true,
+        "approved": true,
+        "codes": [],
+        "gaps": [
+          "agent workflows",
+          "evaluation harnesses"
+        ],
+        "pages": 1,
+        "bottom": 755.2,
+        "fill": 1.0,
+        "estimate": "layout model",
+        "contradictions": []
+      },
+      {
+        "jd": "J5",
+        "run": 1,
+        "attempts": 2,
+        "status": "approved",
+        "grounded": true,
+        "approved": true,
+        "codes": [],
+        "gaps": [
+          "streaming data platform",
+          "Spark",
+          "feature stores",
+          "ML training jobs",
+          "Airflow"
+        ],
+        "pages": 1,
+        "bottom": 755.2,
+        "fill": 1.0,
+        "estimate": "layout model",
+        "contradictions": []
+      },
+      {
+        "jd": "J5",
+        "run": 2,
+        "attempts": 2,
+        "status": "approved",
+        "grounded": true,
+        "approved": true,
+        "codes": [],
+        "gaps": [
+          "streaming data platform",
+          "Spark",
+          "feature stores",
+          "ML training jobs",
+          "Airflow"
+        ],
+        "pages": 1,
+        "bottom": 755.2,
+        "fill": 1.0,
+        "estimate": "layout model",
+        "contradictions": []
+      },
+      {
+        "jd": "J5",
+        "run": 3,
+        "attempts": 2,
+        "status": "approved",
+        "grounded": true,
+        "approved": true,
+        "codes": [],
+        "gaps": [
+          "streaming data platform",
+          "Spark",
+          "feature stores",
+          "ML training jobs",
+          "Airflow"
+        ],
+        "pages": 1,
+        "bottom": 755.2,
+        "fill": 1.0,
+        "estimate": "layout model",
+        "contradictions": []
+      }
+    ],
+    "mode": "real"
+  },
+  "sourcing": {
+    "skipped": true,
+    "note": "skipped: evals/fixtures/sourcing_labels.csv not found. Label ~30 real roles by hand (role text only, no contact data) in that file; see sourcing_labels.example.csv for the columns.",
+    "mode": "real"
+  },
+  "replies": {
+    "n": 21,
+    "accuracy": {
+      "rate": 1.0,
+      "k": 21,
+      "n": 21
+    },
+    "by_label": {
+      "reply": {
+        "rate": 1.0,
+        "k": 5,
+        "n": 5
+      },
+      "auto_reply": {
+        "rate": 1.0,
+        "k": 4,
+        "n": 4
+      },
+      "bounce": {
+        "rate": 1.0,
+        "k": 4,
+        "n": 4
+      },
+      "interview": {
+        "rate": 1.0,
+        "k": 4,
+        "n": 4
+      },
+      "rejection": {
+        "rate": 1.0,
+        "k": 4,
+        "n": 4
+      }
+    },
+    "confusions": {},
+    "rows": [
+      {
+        "id": "B1",
+        "label": "bounce",
+        "got": "bounce"
+      },
+      {
+        "id": "B2",
+        "label": "bounce",
+        "got": "bounce"
+      },
+      {
+        "id": "B3",
+        "label": "bounce",
+        "got": "bounce"
+      },
+      {
+        "id": "B4",
+        "label": "bounce",
+        "got": "bounce"
+      },
+      {
+        "id": "A1",
+        "label": "auto_reply",
+        "got": "auto_reply"
+      },
+      {
+        "id": "A2",
+        "label": "auto_reply",
+        "got": "auto_reply"
+      },
+      {
+        "id": "A3",
+        "label": "auto_reply",
+        "got": "auto_reply"
+      },
+      {
+        "id": "A4",
+        "label": "auto_reply",
+        "got": "auto_reply"
+      },
+      {
+        "id": "I1",
+        "label": "interview",
+        "got": "interview"
+      },
+      {
+        "id": "I2",
+        "label": "interview",
+        "got": "interview"
+      },
+      {
+        "id": "I3",
+        "label": "interview",
+        "got": "interview"
+      },
+      {
+        "id": "I4",
+        "label": "interview",
+        "got": "interview"
+      },
+      {
+        "id": "R1",
+        "label": "rejection",
+        "got": "rejection"
+      },
+      {
+        "id": "R2",
+        "label": "rejection",
+        "got": "rejection"
+      },
+      {
+        "id": "R3",
+        "label": "rejection",
+        "got": "rejection"
+      },
+      {
+        "id": "R4",
+        "label": "rejection",
+        "got": "rejection"
+      },
+      {
+        "id": "P1",
+        "label": "reply",
+        "got": "reply"
+      },
+      {
+        "id": "P2",
+        "label": "reply",
+        "got": "reply"
+      },
+      {
+        "id": "P3",
+        "label": "reply",
+        "got": "reply"
+      },
+      {
+        "id": "P4",
+        "label": "reply",
+        "got": "reply"
+      },
+      {
+        "id": "P5",
+        "label": "reply",
+        "got": "reply"
+      }
+    ],
+    "mode": "real"
+  }
+}
