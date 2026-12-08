@@ -93,7 +93,8 @@ def cold_leads(conn, base_resume_name=None):
     out = []
     for l in leads:
         es = ev[l["id"]]
-        sent_ev = [e for e in es if e["type"] == "sent"]
+        sent_ev = [e for e in es if e["type"] == "sent"
+                   and (_json(e["detail"], {}) or {}).get("source") != "manual_reply"]
         sent_at = sent_ev[0]["at"] if sent_ev else None
         replies = [e for e in es if e["type"] in ("reply", "interview", "rejection")]
         labels = {(_json(e["detail"], {}) or {}).get("label") for e in replies}

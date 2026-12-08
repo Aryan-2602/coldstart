@@ -21,6 +21,7 @@ class Deps:
     tailor: Optional[Callable] = None             # (conn, cfg, lead_id) -> "passed" | "rejected" | "error: ..."
     source: Optional[Callable] = None             # sourcing.run.run, replaceable in tests
     check: Optional[Callable] = None              # component 1 checker (email -> verdict dict)
+    classify: Optional[Callable] = None           # reply classifier (None: keyword rules only)
     logs_dir: str = "data/logs"
     bounced_path: str = "data/bounced.txt"
     sleep: Callable = time.sleep

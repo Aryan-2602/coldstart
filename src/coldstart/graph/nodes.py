@@ -55,6 +55,7 @@ def sync(state, deps):
     for mb in deps.mailboxes:
         try:
             sync_mailbox(conn, deps.gmail(mb), mb, apply=True, today=today, bounced_path=deps.bounced_path,
+                         classify=deps.classify,
                          out=lambda line: (found.append(" ".join(line.split())) if line.strip().startswith(
                              ("reply ", "auto ", "bounce ", "state ")) else None))
         except Exception as e:
@@ -95,7 +96,7 @@ def followups(state, deps):
         return {"skipped": [["followups", "; ".join(state["blocked"])]]}
     conn = deps.connect()
     now, _ = _today(deps)
-    fu = FollowupRun(conn, deps.cfg, gmail_factory=deps.gmail, mailboxes=deps.mailboxes, now=now,
+    fu = FollowupRun(conn, deps.cfg, gmail_factory=deps.gmail, mailboxes=deps.mailboxes, now=now, classify=deps.classify,
                      dry_run=state.get("shadow", True), sleep=deps.sleep, rand=deps.rand, out=deps.out,
                      logs_dir=deps.logs_dir, bounced_path=deps.bounced_path)
     fu.use_gmail(deps.gmail(deps.cfg["sender"]["mailbox"]), deps.sender_address(conn))

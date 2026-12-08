@@ -117,7 +117,8 @@ class SendNewRun:
         exempt = {addresses.norm(e) for e in self.fe.get("cap_exempt_emails", [])}
         rows = self.conn.execute(
             """SELECT c.email FROM events e JOIN leads l ON l.id = e.lead_id JOIN contacts c ON c.id = l.contact_id
-               WHERE e.type = 'sent' AND l.origin = 'cold' AND substr(e.at, 1, 10) = ?""",
+               WHERE e.type = 'sent' AND l.origin = 'cold' AND substr(e.at, 1, 10) = ?
+                 AND COALESCE(json_extract(e.detail, '$.source'), '') != 'manual_reply'""",
             (self.today.isoformat(),)).fetchall()
         return sum(1 for r in rows if addresses.norm(r["email"]) not in exempt)
 

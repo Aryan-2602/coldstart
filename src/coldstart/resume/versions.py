@@ -70,7 +70,8 @@ def for_new_email(conn, cfg, lead_id):
 
 def sent_attachment(conn, lead_id):
     """The file the lead's first email attached, from its 'sent' event (None for older sends)."""
-    row = conn.execute("SELECT detail FROM events WHERE lead_id = ? AND type = 'sent' ORDER BY id DESC LIMIT 1",
+    row = conn.execute("SELECT detail FROM events WHERE lead_id = ? AND type = 'sent' "
+                       "AND COALESCE(json_extract(detail, '$.source'), '') != 'manual_reply' ORDER BY id DESC LIMIT 1",
                        (lead_id,)).fetchone()
     if row is None or not row["detail"]:
         return None

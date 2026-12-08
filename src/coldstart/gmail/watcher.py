@@ -29,6 +29,7 @@ UNDELIVERED_RE = re.compile(
     r"(?:wasn't delivered to|could not be delivered to|delivery to the following recipients? failed"
     r"(?: permanently)?:?)\s*<?(" + EMAIL_RE.pattern + ")", re.I)
 WARM_TO_YOUR_MOVE = {S.AWAITING_REPLY, S.STALLED, S.RESCHEDULING}
+WAITING_ON_ARYAN = {S.REPLIED, S.YOUR_MOVE, S.STALLED, S.RESCHEDULING}     # an own reply moves these to awaiting_reply
 CLASSIFY_LABELS = ("interview", "rejection", "question", "other")
 LABEL_STATE = {"interview": S.INTERVIEWING, "rejection": S.CLOSED}
 
@@ -154,6 +155,35 @@ def gemini_classifier(out=print, key_env="GEMINI_API_KEY", on_error=None):
     return classify
 
 
+REJECTION_RE = re.compile(
+    r"not to move forward|not (?:be )?mov(?:e|ing) forward|won't be moving forward|will not be moving forward|"
+    r"decided to pursue other candidates|pursue other candidates|position has been filled|"
+    r"(?:we've|we have) filled the (?:position|role)|no longer considering", re.I)
+INTERVIEW_RE = re.compile(r"\bschedul\w*|\bavailability\b|\binterview\w*", re.I)
+
+
+def keyword_classify(text):
+    """The fallback when the LLM classifier can't answer: rejection phrases first (a rejection often
+    mentions the interview process), then interview words, else other."""
+    if REJECTION_RE.search(text or ""):
+        return "rejection"
+    if INTERVIEW_RE.search(text or ""):
+        return "interview"
+    return "other"
+
+
+def default_classifier(out=print, key_env="GEMINI_API_KEY"):
+    """What every sync uses: the Gemini classifier, and the keyword rules whenever it gives no answer
+    (no key, API down, quota). Always returns interview | rejection | question | other."""
+    llm = gemini_classifier(out=out, key_env=key_env)
+
+    def classify(text):
+        label = llm(text) if llm is not None else None
+        return label if label in CLASSIFY_LABELS else keyword_classify(text)
+    classify.uses_llm = llm is not None
+    return classify
+
+
 def classify_message(msg, classify=None):
     """What the sync makes of one inbound message, as one label: bounce (from a mailer daemon) |
     auto_reply (auto-reply headers / subject) | interview | rejection (the classifier's label) | reply.
@@ -191,8 +221,20 @@ class Stats:
 class MailboxSync:
     def __init__(self, conn, gmail, mailbox, *, since=None, apply=False, today=None,
                  bounced_path="data/bounced.txt", classify: Optional[Callable] = None, out=print):
+        """classify: interview | rejection | question | other for a reply's text. Every human reply is
+        classified; without one given, the keyword rules (callers pass default_classifier())."""
         self.conn, self.gmail, self.mailbox = conn, gmail, mailbox
-        self.apply, self.classify, self.out = apply, classify, out
+        self.apply, self.out = apply, out
+        kw = classify
+
+        def safe(text):              # a failing classifier falls back to the keywords
+            try:
+                label = kw(text) if kw is not None else None
+            except Exception as e:
+                self.log(f"! classifier failed ({type(e).__name__}); keyword rules used")
+                label = None
+            return label if label in CLASSIFY_LABELS else keyword_classify(text)
+        self.classify = safe
         self.today = today or date.today()
         self.bounced_path = Path(bounced_path)
         row = conn.execute("SELECT address, last_sync_at FROM mailboxes WHERE name=?", (mailbox,)).fetchone()
@@ -324,24 +366,15 @@ class MailboxSync:
             if not thread:
                 self.log(f"thread   {lead['company']}: {lead['gmail_thread_id']} no longer exists")
                 continue
+            self.reconcile(lead, thread)        # first: an unlabelled older reply decides before the own-reply rule
             self.process_thread(lead, thread, dsn=False)
 
     def process_thread(self, lead, thread, dsn=True):
         """Record new replies / auto-replies in one lead's thread (and, with dsn=True, bounce
         notices that Gmail threaded into it). Used by the sync and by the follow-up sender's
         fresh-thread check."""
-        since_dt = datetime.combine(self.since, datetime.min.time())
         msgs = sorted(thread.get("messages", []), key=lambda m: int(m["internalDate"]))
-        last_event = self.conn.execute(
-            "SELECT max(at) FROM events WHERE lead_id=? AND type != 'note'", (lead["id"],)).fetchone()[0]
-        # A warm lead's date-only last_activity_at comes from the hand-kept tracker and means "seen
-        # through the end of that day". A cold lead's is the day the email went out, and event
-        # times are exact, so those start the day.
-        seen = _parse_ts(lead["last_activity_at"])
-        if seen and len(lead["last_activity_at"]) == 10 and lead["origin"] != "cold":
-            seen += timedelta(days=1)
-        cutoffs = [c for c in (_parse_ts(last_event), seen, since_dt) if c]
-        cutoff = max(cutoffs)
+        cutoff = self._cutoff(lead)
         latest_reply = None
         for m in msgs:
             if self._is_own(m) or self._seen(m["id"]):
@@ -362,9 +395,8 @@ class MailboxSync:
                 self.log(f"auto     {lead['company']}: {h.get('subject', '')!r} ({at[:10]})")
                 self._event(lead["id"], "auto_reply", at, m["id"], **detail)
                 continue
-            label = self._classify(m) if self.classify else None
-            if label:
-                detail["label"] = label
+            label = self._classify(m)
+            detail["label"] = label
             self.stats.replies += 1
             self.log(f"reply    {lead['company']}: from {sender(m)} {h.get('subject', '')!r} ({at[:10]})"
                      + (f" [{label}]" if label else ""))
@@ -372,37 +404,111 @@ class MailboxSync:
             latest_reply = (at, label)
         if latest_reply:
             self._on_reply(lead, msgs, *latest_reply)
+        self._own_reply(lead, msgs)
+
+    def _cutoff(self, lead):
+        """Messages before this are not new replies (already seen, or before the tracker's last activity)."""
+        since_dt = datetime.combine(self.since, datetime.min.time())
+        last_event = self.conn.execute(
+            "SELECT max(at) FROM events WHERE lead_id=? AND type != 'note'", (lead["id"],)).fetchone()[0]
+        # A warm lead's date-only last_activity_at comes from the hand-kept tracker and means "seen
+        # through the end of that day". A cold lead's is the day the email went out, and event
+        # times are exact, so those start the day.
+        seen = _parse_ts(lead["last_activity_at"])
+        if seen and len(lead["last_activity_at"]) == 10 and lead["origin"] != "cold":
+            seen += timedelta(days=1)
+        return max(c for c in (_parse_ts(last_event), seen, since_dt) if c)
+
+    @staticmethod
+    def _visible(msgs):
+        return [m for m in sorted(msgs, key=lambda m: int(m["internalDate"])) if "DRAFT" not in m.get("labelIds", [])]
+
+    def _inbound(self, m):
+        return not self._is_own(m) and not DAEMON_RE.search(sender(m)) and not is_auto_reply(m)
+
+    def _own_reply(self, lead, msgs):
+        """The newest message in the thread is Aryan's own reply to someone: it isn't his move. Record it
+        (a 'sent' event, source manual_reply), clear next_action_at, and a lead waiting on him goes to
+        awaiting_reply (an interviewing lead keeps its state)."""
+        msgs = self._visible(msgs)
+        if len(msgs) < 2 or not self._is_own(msgs[-1]) or self._seen(msgs[-1]["id"]):
+            return
+        lead = self._lead(lead["id"])
+        if lead["state"] not in WAITING_ON_ARYAN | {S.INTERVIEWING}:
+            return
+        if not any(self._inbound(m) for m in msgs[:-1]):
+            return
+        last = msgs[-1]
+        at = msg_time(last).isoformat(timespec="seconds")
+        self._event(lead["id"], "sent", at, last["id"], source="manual_reply",
+                    subject=headers(last).get("subject"), mailbox=self.mailbox)
+        if lead["state"] in WAITING_ON_ARYAN and S.can_transition(lead["state"], S.AWAITING_REPLY):
+            self._move(lead, S.AWAITING_REPLY, at, "you replied in-thread")
+        self.conn.execute("UPDATE leads SET next_action_at=NULL, last_activity_at=? WHERE id=?", (at, lead["id"]))
+        self.log(f"         {lead['company']}: you replied last ({at[:10]}); nothing due")
+
+    def reconcile(self, lead, thread):
+        """Correct a lead the sync already handled: classify its newest inbound reply if that was never
+        classified (older syncs only did so with --classify, and replies before the tracker cutoff were
+        never recorded), apply the label, then the own-reply rule."""
+        lead = self._lead(lead["id"])
+        if lead["state"] not in (S.REPLIED, S.YOUR_MOVE):
+            return
+        msgs = self._visible(thread.get("messages", []))
+        inbound = [m for m in msgs if self._inbound(m)]
+        if inbound:
+            m = inbound[-1]
+            ev = self.conn.execute("SELECT id, detail FROM events WHERE gmail_message_id=?", (m["id"],)).fetchone()
+            detail = json.loads(ev["detail"] or "{}") if ev else {}
+            new = ev is None and msg_time(m) >= self._cutoff(lead)     # process_thread records new replies
+            if not new and not detail.get("label"):
+                label = self._classify(m)
+                at = msg_time(m).isoformat(timespec="seconds")
+                h = headers(m)
+                if ev:
+                    self.conn.execute("UPDATE events SET detail=? WHERE id=?",
+                                      (json.dumps({**detail, "label": label, "reclassified": True}), ev["id"]))
+                else:
+                    self._event(lead["id"], "reply", at, m["id"], **{"from": h.get("from"), "subject": h.get("subject"),
+                                "snippet": m.get("snippet", ""), "mailbox": self.mailbox, "label": label,
+                                "reconciled": True})
+                self.log(f"classify {lead['company']}: {h.get('subject', '')!r} ({at[:10]}) [{label}]")
+                self._apply_label(lead, label, at)
+        self._own_reply(lead, msgs)
+
+    def _apply_label(self, lead, label, at):
+        """rejection -> closed (nothing due); interview -> interviewing (due today); anything else ->
+        your_move (due today)."""
+        lead = self._lead(lead["id"])
+        target = LABEL_STATE.get(label) or (S.INTERVIEWING if lead["state"] == S.INTERVIEWING else S.YOUR_MOVE)
+        if lead["state"] != target and S.can_transition(lead["state"], target):
+            self._move(lead, target, at, f"classified as {label}")
+        if target != S.CLOSED:
+            self.conn.execute("UPDATE leads SET next_action_at=? WHERE id=?", (self.today.isoformat(), lead["id"]))
 
     def _classify(self, m):
+        """Every human reply gets a label (the classifier, else the keyword rules on its text)."""
         try:
             try:
                 full = self.gmail.get_message(m["id"], format="full")
             except Exception:
                 full = m   # fall back to the metadata copy (subject + snippet)
             text = f"Subject: {headers(full).get('subject', '')}\n\n{body_text(full) or m.get('snippet', '')}"
-            return self.classify(text)
-        except Exception as e:   # never let classification fail the sync
-            self.log(f"! classify skipped ({type(e).__name__})")
-            return None
+        except Exception:
+            text = f"Subject: {headers(m).get('subject', '')}\n\n{m.get('snippet', '')}"
+        return self.classify(text)
 
     def _on_reply(self, lead, msgs, at, label):
+        """A new human reply: a cold lead becomes replied, then the label decides (rejection -> closed,
+        interview -> interviewing, anything else -> your_move, due today). The own-reply rule runs after."""
         lead = self._lead(lead["id"])
-        state = lead["state"]
-        if state in S.SENT_TYPE:
+        if lead["state"] in S.SENT_TYPE:
             self._move(lead, S.REPLIED, at, "reply detected")
-        elif state in WARM_TO_YOUR_MOVE:
-            if self._is_own(msgs[-1]):
-                self.log(f"         {lead['company']}: you already answered in-thread; state kept")
-                return
-            self._move(lead, S.YOUR_MOVE, at, "reply detected")
-        self.conn.execute("UPDATE leads SET next_action_at=?, last_activity_at=? WHERE id=?",
-                          (self.today.isoformat(), at, lead["id"]))
-        self.log(f"         {lead['company']}: next action {self.today.isoformat()}")
-        target = LABEL_STATE.get(label)
-        if target:
-            lead = self._lead(lead["id"])
-            if S.can_transition(lead["state"], target):
-                self._move(lead, target, at, f"classified as {label}")
+        self.conn.execute("UPDATE leads SET last_activity_at=? WHERE id=?", (at, lead["id"]))
+        self._apply_label(lead, label, at)
+        lead = self._lead(lead["id"])
+        if lead["next_action_at"]:
+            self.log(f"         {lead['company']}: next action {lead['next_action_at']}")
 
     def run(self):
         mode = "APPLY" if self.apply else "DRY RUN (nothing is written; use --apply)"

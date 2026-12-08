@@ -81,8 +81,9 @@ def _plan_text(p):
 class FollowupRun:
     def __init__(self, conn, cfg, *, gmail_factory, mailboxes, now=None, dry_run=False, limit=None,
                  sleep=time.sleep, rand=random.uniform, out=print, logs_dir="data/logs",
-                 bounced_path="data/bounced.txt", pacer=None):
+                 bounced_path="data/bounced.txt", pacer=None, classify=None):
         self.conn, self.cfg = conn, cfg
+        self.classify = classify
         self.factory, self.mailboxes = gmail_factory, list(mailboxes)
         self.tz = ZoneInfo(cfg["schedule"]["tz"])
         now = now or datetime.now(self.tz)
@@ -114,7 +115,7 @@ class FollowupRun:
             try:
                 client = self.factory(mb)
                 sync_mailbox(self.conn, client, mb, apply=not self.dry_run, today=self.today,
-                             bounced_path=self.bounced_path, out=self._collect)
+                             bounced_path=self.bounced_path, out=self._collect, classify=self.classify)
                 if mb == self.mailbox:
                     self.gmail = client
             except AuthError as e:

@@ -147,16 +147,18 @@ def test_failed_recipient_fallbacks():
 
 # ---- replies --------------------------------------------------------------
 
-def test_cold_reply_becomes_replied_due_today(conn, tmp_path):
+def test_cold_reply_becomes_replied_then_your_move_due_today(conn, tmp_path):
     lid = add_lead(conn, "ColdCo", "one@coldco.dev", "sent", gmail_thread_id="t-cold")
     st = run(conn, FakeGmail("replies"), tmp_path)
     l = lead(conn, lid)
-    assert (l["state"], l["next_action_at"]) == ("replied", "2026-12-05")
+    assert (l["state"], l["next_action_at"]) == ("your_move", "2026-12-05")      # classified "other"
+    moves = [json.loads(e["detail"])["to"] for e in events(conn, lid, "state_change")]
+    assert moves[-2:] == ["replied", "your_move"]
     (ev,) = events(conn, lid, "reply")   # the in-thread DSN is not a reply
     d = json.loads(ev["detail"])
     assert ev["gmail_message_id"] == "c2" and "call Tuesday" in d["snippet"]
     assert d["subject"] == "Re: USC MS grad" and "one@coldco.dev" in d["from"]
-    assert st.replies == 1 and st.state_changes == 1
+    assert st.replies == 1 and st.state_changes == 2 and d["label"] == "other"
 
 
 def test_warm_reply_becomes_your_move(conn, tmp_path):
@@ -302,3 +304,120 @@ def test_client_file_per_mailbox(tmp_path, monkeypatch):
     (tmp_path / "google_client_usc.json").write_text("{}")
     assert auth.client_path("usc").name == "google_client_usc.json"
     assert auth.client_path("personal").name == "client_secret_1.json"
+
+
+# ---- own replies, classification, reconciling existing leads (fixture: own_reply.json, made-up names) ----
+
+def manual_replies(conn, lid):
+    return [e for e in events(conn, lid, "sent") if json.loads(e["detail"] or "{}").get("source") == "manual_reply"]
+
+
+def test_a_rejection_then_your_own_reply_closes_the_lead_with_nothing_due(conn, tmp_path):
+    """The Diffusion shape: a rejection, then your thank-you a minute later."""
+    lid = add_lead(conn, "Quarrybright", "hello@quarrybright.dev", "sent", gmail_thread_id="t-rej", sent_on="2026-11-20")
+    run(conn, FakeGmail("own_reply"), tmp_path)
+    l = lead(conn, lid)
+    assert (l["state"], l["next_action_at"]) == ("closed", None)
+    (ev,) = events(conn, lid, "reply")
+    assert json.loads(ev["detail"])["label"] == "rejection"        # keyword fallback: "not to move forward"
+
+
+def test_your_own_reply_last_means_awaiting_reply_not_your_move(conn, tmp_path):
+    lid = add_lead(conn, "Ferrowind", "pell@ferrowind.dev", "sent", gmail_thread_id="t-asked", sent_on="2026-11-28")
+    run(conn, FakeGmail("own_reply"), tmp_path)
+    l = lead(conn, lid)
+    assert (l["state"], l["next_action_at"]) == ("awaiting_reply", None)
+    (ev,) = manual_replies(conn, lid)
+    assert ev["gmail_message_id"] == "a3" and ev["at"].startswith("2026-12-02")
+    run(conn, FakeGmail("own_reply"), tmp_path)                    # idempotent
+    assert len(manual_replies(conn, lid)) == 1 and lead(conn, lid)["state"] == "awaiting_reply"
+    from coldstart.dashboard import metrics as M                   # the first email, not the manual reply
+    assert M.cold_leads(conn)[0]["sent_at"].startswith("2026-11-28")
+
+
+def test_a_warm_your_move_lead_you_already_answered_goes_to_awaiting_reply(conn, tmp_path):
+    lid = add_lead(conn, "Ferrowind", "pell@ferrowind.dev", "your_move", origin="warm", gmail_thread_id="t-asked",
+                   last_activity="2026-12-02")
+    with conn:
+        conn.execute("UPDATE leads SET next_action_at='2026-12-03' WHERE id=?", (lid,))
+    run(conn, FakeGmail("own_reply"), tmp_path)
+    assert (lead(conn, lid)["state"], lead(conn, lid)["next_action_at"]) == ("awaiting_reply", None)
+
+
+def test_interview_words_mean_interviewing_due_today(conn, tmp_path):
+    lid = add_lead(conn, "Larchline", "ivo@larchline.dev", "sent", gmail_thread_id="t-sched", sent_on="2026-11-28")
+    run(conn, FakeGmail("own_reply"), tmp_path)
+    assert (lead(conn, lid)["state"], lead(conn, lid)["next_action_at"]) == ("interviewing", "2026-12-05")
+
+
+def test_keyword_fallback_rules():
+    kc = watcher.keyword_classify
+    assert kc("we've decided not to move forward") == "rejection"
+    assert kc("we decided to pursue other candidates") == "rejection"
+    assert kc("the position has been filled") == "rejection"
+    assert kc("not moving forward, but good luck with your interview process") == "rejection"   # rejection first
+    assert kc("can we schedule a call?") == "interview" and kc("share your availability") == "interview"
+    assert kc("Are you open to relocating?") == "other"
+
+
+def test_the_llm_label_wins_and_a_dead_llm_falls_back_to_keywords(conn, tmp_path, monkeypatch):
+    lid = add_lead(conn, "Larchline", "ivo@larchline.dev", "sent", gmail_thread_id="t-sched", sent_on="2026-11-28")
+    run(conn, FakeGmail("own_reply"), tmp_path, classify=lambda text: "question")
+    assert lead(conn, lid)["state"] == "your_move"                 # the LLM said question: not an interview
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr(watcher, "gemini_classifier", lambda **kw: (lambda text: None))   # API down -> None
+    c = watcher.default_classifier(out=lambda *_: None)
+    assert c.uses_llm and c("we decided to pursue other candidates") == "rejection" and c("hello") == "other"
+
+
+def _existing_reply(conn, lid, msg_id, at, label=None):
+    with conn:
+        conn.execute("INSERT INTO events(lead_id, type, at, detail, gmail_message_id) VALUES (?, 'reply', ?, ?, ?)",
+                     (lid, at, json.dumps({"label": label} if label else {}), msg_id))
+
+
+def test_resync_corrects_a_lead_left_as_your_move_after_a_rejection_and_your_reply(conn, tmp_path):
+    """The live data: the rejection was recorded by an older sync without a label, the lead sat in your_move."""
+    lid = add_lead(conn, "Quarrybright", "hello@quarrybright.dev", "sent", gmail_thread_id="t-rej", sent_on="2026-11-20")
+    S.transition(conn, lid, "replied", at="2026-11-26")
+    S.transition(conn, lid, "your_move", at="2026-11-26")
+    _existing_reply(conn, lid, "q2", "2026-11-26T18:04:00")
+    run(conn, FakeGmail("own_reply"), tmp_path)
+    assert (lead(conn, lid)["state"], lead(conn, lid)["next_action_at"]) == ("closed", None)
+    (ev,) = events(conn, lid, "reply")
+    assert json.loads(ev["detail"]) == {"label": "rejection", "reclassified": True}
+
+
+@pytest.mark.parametrize("label, state", [("other", "your_move"), ("question", "your_move"), ("rejection", "closed")])
+def test_resync_no_roles_to_share_stays_your_move_only_for_question_or_other(conn, tmp_path, label, state):
+    lid = add_lead(conn, "BigSearch", "hollis@bigsearch.dev", "your_move", origin="warm", gmail_thread_id="t-roles",
+                   last_activity="2026-12-01")
+    seen = []
+    run(conn, FakeGmail("own_reply"), tmp_path, classify=lambda text: seen.append(text) or label)
+    assert lead(conn, lid)["state"] == state and "no roles to share" in seen[0]
+    (ev,) = events(conn, lid, "reply")                             # recorded once, labelled, never re-asked
+    assert json.loads(ev["detail"])["label"] == label and json.loads(ev["detail"])["reconciled"]
+    run(conn, FakeGmail("own_reply"), tmp_path, classify=lambda text: seen.append(text) or label)
+    assert len(seen) == 1
+
+
+def test_a_manual_reply_is_not_a_new_first_email_for_the_daily_cap(conn, tmp_path):
+    from coldstart import config
+    from coldstart.writer.send_new import SendNewRun
+    lid = add_lead(conn, "Ferrowind", "pell@ferrowind.dev", "sent", gmail_thread_id="t-asked", sent_on="2026-11-28")
+    run(conn, FakeGmail("own_reply"), tmp_path)
+    with conn:
+        conn.execute("UPDATE events SET at='2026-12-09T10:00:00' WHERE lead_id=? AND gmail_message_id='a3'", (lid,))
+    snr = SendNewRun(conn, config.merge({"sender": {"mailbox": "personal"}}), gmail=FakeGmail(), address="me@example.com",
+                     now=__import__("datetime").datetime(2026, 12, 9, 12), dry_run=True, out=lambda *_: None)
+    assert snr.sent_today() == 0
+
+
+def test_a_new_reply_on_a_your_move_lead_goes_through_the_normal_reply_path(conn, tmp_path):
+    lid = add_lead(conn, "Larchline", "ivo@larchline.dev", "your_move", origin="warm", gmail_thread_id="t-sched",
+                   last_activity="2026-12-01")
+    st = run(conn, FakeGmail("own_reply"), tmp_path)
+    (ev,) = events(conn, lid, "reply")
+    d = json.loads(ev["detail"])
+    assert d["label"] == "interview" and "reconciled" not in d and st.replies == 1
+    assert lead(conn, lid)["state"] == "interviewing"

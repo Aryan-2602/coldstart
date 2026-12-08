@@ -179,7 +179,7 @@ def cmd_auth(a, conn):
 
 def cmd_sync(a, conn):
     from .gmail.client import GmailClient
-    from .gmail.watcher import gemini_classifier, sync_mailbox
+    from .gmail.watcher import default_classifier, sync_mailbox
     if a.mailbox:
         boxes = [a.mailbox]
     else:
@@ -191,11 +191,9 @@ def cmd_sync(a, conn):
         if not boxes:
             print("error: no mailbox is authorized: run `coldstart auth personal`", file=sys.stderr)
             return 2
-    classify = None
-    if a.classify:
-        classify = gemini_classifier()
-        if classify is None:
-            print("--classify: GEMINI_API_KEY is not set; skipping classification")
+    classify = default_classifier(out=lambda *_: None)   # every reply is classified (keyword rules if no LLM)
+    if not classify.uses_llm:
+        print("note: GEMINI_API_KEY is not set: replies are classified by keyword rules only")
     rc = 0
     for m in boxes:
         try:
@@ -244,7 +242,9 @@ def cmd_followups(a, conn):
         return 2
     now = datetime.fromisoformat(a.now) if a.now else None
     boxes = [m for m in gauth.MAILBOXES if gauth.is_authorized(m)]
+    from .gmail.watcher import default_classifier
     report = FollowupRun(conn, cfg, gmail_factory=_gmail_factory(cfg, a.dry_run), mailboxes=boxes, now=now,
+                         classify=default_classifier(out=lambda *_: None),
                          dry_run=a.dry_run, limit=a.limit, logs_dir=str(LOGS), bounced_path=a.bounced).run()
     return 1 if report.errors else 0
 
@@ -296,6 +296,8 @@ def _graph_deps(cfg, a, shadow):
                 check=queue.default_checker(getattr(a, "bounced", str(BOUNCED_TXT))), logs_dir=str(LOGS),
                 bounced_path=getattr(a, "bounced", str(BOUNCED_TXT)))
     deps.sourcing_llm_factory = sourcing_llm
+    from .gmail.watcher import default_classifier
+    deps.classify = default_classifier(out=lambda *_: None)
     return deps
 
 
@@ -1178,7 +1180,7 @@ def build_parser():
                     help="look back to this date (default: last sync, or 30 days)")
     sy.add_argument("--apply", action="store_true", help="write changes (default is a dry run)")
     sy.add_argument("--classify", action="store_true",
-                    help="label replies with Gemini (needs GEMINI_API_KEY; GEMINI_MODEL optional)")
+                    help="(no-op: every reply is classified now, Gemini with a keyword fallback)")
     sy.add_argument("--bounced", default=str(BOUNCED_TXT))
     sy.set_defaults(fn=cmd_sync)
 

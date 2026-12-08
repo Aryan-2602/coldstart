@@ -38,7 +38,7 @@ coldstart verify-contact jane@acme.com   # checker SEND -> contact verified_via=
 
 coldstart auth personal            # browser sign-in (see Gmail setup below)
 coldstart sync --since 2026-11-01  # dry run: prints planned changes, writes nothing
-coldstart sync --apply             # write them (--mailbox M, --classify optional)
+coldstart sync --apply             # write them (--mailbox M); every reply is classified
 
 cp config/outreach.example.toml config/outreach.toml   # then fill it in (git-ignored)
 coldstart followups --dry-run      # sync, then print every follow-up it would send
@@ -98,10 +98,21 @@ everything still works with only `personal` authorized, and USC leads are skippe
 
 `coldstart sync` resolves each lead's Gmail thread (decimal UI ids are converted to API hex ids, other leads
 are found with an `in:sent to:` search and are left unresolved unless exactly one thread matches), marks
-leads bounced from mailer-daemon/postmaster notices (and adds them to `data/bounced.txt`), and records replies:
-cold leads move to `replied`, warm ones to `your_move`, both due today. Out-of-office replies are recorded as
-events only. Each Gmail message is recorded at most once. `--classify` asks Gemini (`GEMINI_API_KEY`,
-`GEMINI_MODEL`) to tag replies as interview/rejection/question/other; if that fails, the sync carries on.
+leads bounced from mailer-daemon/postmaster notices (and adds them to `data/bounced.txt`), and records replies.
+Out-of-office replies are recorded as events only. Each Gmail message is recorded at most once.
+
+Every human reply is classified: Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`) says interview / rejection /
+question / other, and when it can't answer (no key, API down, quota) keyword rules decide (“not to move
+forward”, “decided to pursue other candidates”, “position has been filled” → rejection; “schedule”,
+“availability”, “interview” → interview). A cold lead moves to `replied`, then: rejection → `closed`
+(nothing due), interview → `interviewing` (due today), anything else → `your_move` (due today).
+
+If the newest message in a thread is your own reply, it isn't your move: the reply is recorded as a `sent`
+event (`{"source": "manual_reply"}`, not counted as a first email or toward the daily cap), `next_action_at`
+is cleared, and a lead waiting on you (`replied`, `your_move`, `stalled`, `rescheduling`) goes to
+`awaiting_reply` (an `interviewing` lead keeps its state). Each sync also re-checks `replied` / `your_move`
+leads whose latest reply was never classified (older syncs only did with `--classify`, now a no-op), so
+existing leads are corrected.
 
 ## How a first email is written and checked (component 5)
 

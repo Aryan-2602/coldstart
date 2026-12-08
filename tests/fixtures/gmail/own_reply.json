@@ -1,0 +1,324 @@
+{
+ "threads": {
+  "t-rej": {
+   "id": "t-rej",
+   "messages": [
+    {
+     "id": "q1",
+     "threadId": "t-rej",
+     "labelIds": [
+      "SENT"
+     ],
+     "snippet": "Hi Quarrybright team, ...",
+     "internalDate": "1795194000000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Aryan <me@example.com>"
+       },
+       {
+        "name": "To",
+        "value": "hello@quarrybright.dev"
+       },
+       {
+        "name": "Subject",
+        "value": "USC MS grad for your AI Eng roles"
+       }
+      ],
+      "body": {
+       "size": 25,
+       "data": "SGkgUXVhcnJ5YnJpZ2h0IHRlYW0sIC4uLg"
+      }
+     }
+    },
+    {
+     "id": "q2",
+     "threadId": "t-rej",
+     "labelIds": [
+      "INBOX"
+     ],
+     "snippet": "Hi Aryan, Thank you for your interest in Quarrybright and for taking the time to apply. After reviewing your application",
+     "internalDate": "1795716240000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Wren Kestrel <wren.k@quarrybright.dev>"
+       },
+       {
+        "name": "To",
+        "value": "me@example.com"
+       },
+       {
+        "name": "Subject",
+        "value": "Re: USC MS grad for your AI Eng roles"
+       }
+      ],
+      "body": {
+       "size": 211,
+       "data": "SGkgQXJ5YW4sIFRoYW5rIHlvdSBmb3IgeW91ciBpbnRlcmVzdCBpbiBRdWFycnlicmlnaHQgYW5kIGZvciB0YWtpbmcgdGhlIHRpbWUgdG8gYXBwbHkuIEFmdGVyIHJldmlld2luZyB5b3VyIGFwcGxpY2F0aW9uLCB3ZSd2ZSBkZWNpZGVkIG5vdCB0byBtb3ZlIGZvcndhcmQgYXQgdGhpcyBzdGFnZS4gV2UgcmVjZWl2ZWQgYSBzdHJvbmcgcG9vbCBvZiBhcHBsaWNhbnRzLg"
+      }
+     }
+    },
+    {
+     "id": "q3",
+     "threadId": "t-rej",
+     "labelIds": [
+      "SENT"
+     ],
+     "snippet": "Thanks Wren, I appreciate you letting me know.",
+     "internalDate": "1795716300000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Aryan <me@example.com>"
+       },
+       {
+        "name": "To",
+        "value": "wren.k@quarrybright.dev"
+       },
+       {
+        "name": "Subject",
+        "value": "Re: USC MS grad for your AI Eng roles"
+       }
+      ],
+      "body": {
+       "size": 46,
+       "data": "VGhhbmtzIFdyZW4sIEkgYXBwcmVjaWF0ZSB5b3UgbGV0dGluZyBtZSBrbm93Lg"
+      }
+     }
+    }
+   ]
+  },
+  "t-roles": {
+   "id": "t-roles",
+   "messages": [
+    {
+     "id": "g1",
+     "threadId": "t-roles",
+     "labelIds": [
+      "SENT"
+     ],
+     "snippet": "Hi Hollis, ...",
+     "internalDate": "1795881600000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Aryan <me@example.com>"
+       },
+       {
+        "name": "To",
+        "value": "hollis@bigsearch.dev"
+       },
+       {
+        "name": "Subject",
+        "value": "Internship follow up"
+       }
+      ],
+      "body": {
+       "size": 14,
+       "data": "SGkgSG9sbGlzLCAuLi4"
+      }
+     }
+    },
+    {
+     "id": "g2",
+     "threadId": "t-roles",
+     "labelIds": [
+      "INBOX"
+     ],
+     "snippet": "Hi Aryan, It is great to hear from you! Congratulations on your upcoming graduation. While I don't have purview into ope",
+     "internalDate": "1796153400000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "\"Hollis Vane (xWF)\" <hollis@bigsearch.dev>"
+       },
+       {
+        "name": "To",
+        "value": "me@example.com"
+       },
+       {
+        "name": "Subject",
+        "value": "Re: Internship follow up"
+       }
+      ],
+      "body": {
+       "size": 172,
+       "data": "SGkgQXJ5YW4sIEl0IGlzIGdyZWF0IHRvIGhlYXIgZnJvbSB5b3UhIENvbmdyYXR1bGF0aW9ucyBvbiB5b3VyIHVwY29taW5nIGdyYWR1YXRpb24uIFdoaWxlIEkgZG9uJ3QgaGF2ZSBwdXJ2aWV3IGludG8gb3BlbiBoZWFkY291bnQsIEkgaGF2ZSBubyByb2xlcyB0byBzaGFyZSBhdCB0aGUgbW9tZW50Lg"
+      }
+     }
+    }
+   ]
+  },
+  "t-asked": {
+   "id": "t-asked",
+   "messages": [
+    {
+     "id": "a1",
+     "threadId": "t-asked",
+     "labelIds": [
+      "SENT"
+     ],
+     "snippet": "Hi Pell, ...",
+     "internalDate": "1795881600000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Aryan <me@example.com>"
+       },
+       {
+        "name": "To",
+        "value": "pell@ferrowind.dev"
+       },
+       {
+        "name": "Subject",
+        "value": "ML engineer"
+       }
+      ],
+      "body": {
+       "size": 12,
+       "data": "SGkgUGVsbCwgLi4u"
+      }
+     }
+    },
+    {
+     "id": "a2",
+     "threadId": "t-asked",
+     "labelIds": [
+      "INBOX"
+     ],
+     "snippet": "Thanks! Quick question: are you open to relocating to Boston?",
+     "internalDate": "1796223600000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Pell Ardent <pell@ferrowind.dev>"
+       },
+       {
+        "name": "To",
+        "value": "me@example.com"
+       },
+       {
+        "name": "Subject",
+        "value": "Re: ML engineer"
+       }
+      ],
+      "body": {
+       "size": 61,
+       "data": "VGhhbmtzISBRdWljayBxdWVzdGlvbjogYXJlIHlvdSBvcGVuIHRvIHJlbG9jYXRpbmcgdG8gQm9zdG9uPw"
+      }
+     }
+    },
+    {
+     "id": "a3",
+     "threadId": "t-asked",
+     "labelIds": [
+      "SENT"
+     ],
+     "snippet": "Yes, happy to relocate.",
+     "internalDate": "1796224800000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Aryan <me@example.com>"
+       },
+       {
+        "name": "To",
+        "value": "pell@ferrowind.dev"
+       },
+       {
+        "name": "Subject",
+        "value": "Re: ML engineer"
+       }
+      ],
+      "body": {
+       "size": 23,
+       "data": "WWVzLCBoYXBweSB0byByZWxvY2F0ZS4"
+      }
+     }
+    }
+   ]
+  },
+  "t-sched": {
+   "id": "t-sched",
+   "messages": [
+    {
+     "id": "s1",
+     "threadId": "t-sched",
+     "labelIds": [
+      "SENT"
+     ],
+     "snippet": "Hi Ivo, ...",
+     "internalDate": "1795881600000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Aryan <me@example.com>"
+       },
+       {
+        "name": "To",
+        "value": "ivo@larchline.dev"
+       },
+       {
+        "name": "Subject",
+        "value": "ML engineer"
+       }
+      ],
+      "body": {
+       "size": 11,
+       "data": "SGkgSXZvLCAuLi4"
+      }
+     }
+    },
+    {
+     "id": "s2",
+     "threadId": "t-sched",
+     "labelIds": [
+      "INBOX"
+     ],
+     "snippet": "Thanks Aryan. Could you share your availability next week for a first conversation?",
+     "internalDate": "1796310000000",
+     "payload": {
+      "mimeType": "text/plain",
+      "headers": [
+       {
+        "name": "From",
+        "value": "Ivo Brannock <ivo@larchline.dev>"
+       },
+       {
+        "name": "To",
+        "value": "me@example.com"
+       },
+       {
+        "name": "Subject",
+        "value": "Re: ML engineer"
+       }
+      ],
+      "body": {
+       "size": 83,
+       "data": "VGhhbmtzIEFyeWFuLiBDb3VsZCB5b3Ugc2hhcmUgeW91ciBhdmFpbGFiaWxpdHkgbmV4dCB3ZWVrIGZvciBhIGZpcnN0IGNvbnZlcnNhdGlvbj8"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

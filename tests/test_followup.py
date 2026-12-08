@@ -136,7 +136,7 @@ def test_fresh_reply_marks_replied_and_sends_nothing(conn, cfg, tmp_path):
                                                 subject="Re: USC MS grad"))})
     rep = make_run(conn, cfg, g, tmp_path, sync=False).run()
     assert g.followups() == []
-    assert lead(conn, lid)["state"] == "replied" and len(events(conn, lid, "reply")) == 1
+    assert lead(conn, lid)["state"] == "your_move" and len(events(conn, lid, "reply")) == 1
     assert rep.skipped[0].reason == "thread has a message from jo@coldco.dev"
 
 
